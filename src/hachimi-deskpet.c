@@ -102,7 +102,16 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_PREVIEW_PICKED      1026
 #define IDM_PREVIEW_FALLING     1027
 #define IDM_TOGGLE_AUTORUN      1030
+#define IDM_THEME_LIGHT         1031
+#define IDM_THEME_DARK          1032
+#define IDM_THEME_AUTO          1033
 #define IDM_EXIT                1099
+
+typedef enum ThemeMode {
+    THEME_LIGHT = 0,
+    THEME_DARK  = 1,
+    THEME_AUTO  = 2
+} ThemeMode;
 
 /* Menu item flags */
 #define MIF_SEP                 0x01u
@@ -298,6 +307,7 @@ static bool             g_visible = true;
 static bool             g_gravity_drop = false;
 static bool             g_default_flip_x = false;
 static bool             g_multi_cat = false;
+static int              g_theme_mode = THEME_LIGHT; /* default: cool light blue-gray */
 static int              g_preview_state = -1; /* -1 = auto */
 static int              g_port = 47832;
 static DWORD            g_idle_to_sleep_sec = 300;
@@ -546,27 +556,33 @@ static bool QueryDarkMode(void) {
     return (val == 0);
 }
 
+static bool IsDarkThemeActive(void) {
+    if (g_theme_mode == THEME_LIGHT) return false;
+    if (g_theme_mode == THEME_DARK)  return true;
+    return QueryDarkMode();
+}
+
 static void GetThemeColors(bool dark, ThemeColors *tc) {
     if (dark) {
-        tc->bg          = RGB(30, 27, 42);
-        tc->border      = RGB(78, 68, 110);
-        tc->hover       = RGB(54, 47, 78);
-        tc->danger_bg   = RGB(78, 36, 52);
-        tc->danger_text = RGB(255, 138, 162);
-        tc->text        = RGB(242, 238, 255);
-        tc->muted       = RGB(168, 158, 198);
-        tc->divider     = RGB(52, 46, 74);
-        tc->accent      = RGB(174, 156, 252);
+        tc->bg          = RGB(28, 33, 44);
+        tc->border      = RGB(66, 76, 98);
+        tc->hover       = RGB(45, 53, 70);
+        tc->danger_bg   = RGB(74, 34, 44);
+        tc->danger_text = RGB(255, 134, 154);
+        tc->text        = RGB(238, 242, 248);
+        tc->muted       = RGB(148, 163, 184);
+        tc->divider     = RGB(48, 56, 74);
+        tc->accent      = RGB(118, 169, 250);
     } else {
-        tc->bg          = RGB(251, 249, 255);
-        tc->border      = RGB(214, 204, 238);
-        tc->hover       = RGB(236, 230, 252);
-        tc->danger_bg   = RGB(254, 232, 238);
-        tc->danger_text = RGB(210, 48, 86);
-        tc->text        = RGB(42, 34, 64);
-        tc->muted       = RGB(122, 112, 148);
-        tc->divider     = RGB(232, 226, 245);
-        tc->accent      = RGB(126, 98, 224);
+        tc->bg          = RGB(242, 246, 252);
+        tc->border      = RGB(206, 217, 232);
+        tc->hover       = RGB(224, 234, 247);
+        tc->danger_bg   = RGB(253, 232, 236);
+        tc->danger_text = RGB(205, 52, 82);
+        tc->text        = RGB(30, 41, 59);
+        tc->muted       = RGB(100, 116, 139);
+        tc->divider     = RGB(222, 230, 242);
+        tc->accent      = RGB(79, 124, 224);
     }
 }
 
@@ -698,6 +714,9 @@ static void LoadConfig(void) {
     g_default_flip_x = GetPrivateProfileIntW(L"Settings", L"FlipX", 0, g_iniPath) != 0;
     g_multi_cat      = GetPrivateProfileIntW(L"Settings", L"MultiCat", 0, g_iniPath) != 0;
 
+    int tm = (int)GetPrivateProfileIntW(L"Settings", L"Theme", THEME_LIGHT, g_iniPath);
+    if (tm >= THEME_LIGHT && tm <= THEME_AUTO) g_theme_mode = tm;
+
     int port = (int)GetPrivateProfileIntW(L"Settings", L"Port", 47832, g_iniPath);
     if (port > 0 && port <= 65535) g_port = port;
 
@@ -734,6 +753,8 @@ static void SaveConfig(void) {
     WritePrivateProfileStringW(L"Settings", L"GravityDrop", g_gravity_drop ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"FlipX", p->flip_x ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"MultiCat", g_multi_cat ? L"1" : L"0", g_iniPath);
+    wsprintfW(buf, L"%d", g_theme_mode);
+    WritePrivateProfileStringW(L"Settings", L"Theme", buf, g_iniPath);
 }
 
 static bool IsAutorunEnabled(void) {
@@ -1307,7 +1328,7 @@ static void ShowCustomTip(CatInstance *cat) {
     if (!g_tip_hwnd || !g_visible || !cat || !cat->used || !cat->tip_text[0]) return;
     g_tip_cat = cat;
     UINT dpi = cat->dpi ? cat->dpi : 96;
-    bool dark = QueryDarkMode();
+    bool dark = IsDarkThemeActive();
     ThemeColors tc;
     GetThemeColors(dark, &tc);
 
@@ -1360,7 +1381,7 @@ static LRESULT CALLBACK TipWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         CatInstance *cat = g_tip_cat ? g_tip_cat : &g_cats[0];
         UINT dpi = cat->dpi ? cat->dpi : 96;
         ThemeColors tc;
-        GetThemeColors(QueryDarkMode(), &tc);
+        GetThemeColors(IsDarkThemeActive(), &tc);
 
         HBRUSH bgBr = CreateSolidBrush(tc.bg);
         FillRect(hdc, &rc, bgBr);
@@ -1859,6 +1880,8 @@ static void RecomputeState(void) {
     jp = AppendStrA(newJson, sizeof(newJson), jp, g_multi_cat ? "true" : "false");
     jp = AppendStrA(newJson, sizeof(newJson), jp, ",\"cats\":");
     jp = AppendUintA(newJson, sizeof(newJson), jp, (unsigned int)catCount);
+    jp = AppendStrA(newJson, sizeof(newJson), jp, ",\"dark\":");
+    jp = AppendStrA(newJson, sizeof(newJson), jp, IsDarkThemeActive() ? "true" : "false");
     AppendStrA(newJson, sizeof(newJson), jp, "}");
 
     wchar_t newTray[128];
@@ -2244,6 +2267,10 @@ static void OpenSubmenu(int parentIdx) {
         AddMenuItem(&g_menu_sub, IDM_SCALE_125,           L"缩放 1.25×",   MIF_RADIO, ScaleEq(g_scale, 1.25f));
         AddMenuItem(&g_menu_sub, IDM_SCALE_150,           L"缩放 1.5×",    MIF_RADIO, ScaleEq(g_scale, 1.50f));
         AddMenuItem(&g_menu_sub, IDM_SCALE_200,           L"缩放 2.0×",    MIF_RADIO, ScaleEq(g_scale, 2.00f));
+        AddMenuItem(&g_menu_sub, 0,                       NULL,            MIF_SEP,   false);
+        AddMenuItem(&g_menu_sub, IDM_THEME_LIGHT,         L"浅色主题",     MIF_RADIO, g_theme_mode == THEME_LIGHT);
+        AddMenuItem(&g_menu_sub, IDM_THEME_DARK,          L"深色主题",     MIF_RADIO, g_theme_mode == THEME_DARK);
+        AddMenuItem(&g_menu_sub, IDM_THEME_AUTO,          L"跟随系统",     MIF_RADIO, g_theme_mode == THEME_AUTO);
     } else if (subId == IDM_SUB_PREVIEW) {
         AddMenuItem(&g_menu_sub, IDM_PREVIEW_AUTO,     L"恢复自动", MIF_RADIO, g_preview_state < 0);
         AddMenuItem(&g_menu_sub, 0,                    NULL,        MIF_SEP,   false);
@@ -2363,6 +2390,9 @@ static void ExecuteMenuCommand(UINT cmd, CatInstance *targetCat) {
         case IDM_PREVIEW_PICKED:   g_preview_state = PET_STATE_PICKED; RecomputeState(); break;
         case IDM_PREVIEW_FALLING:  g_preview_state = PET_STATE_FALLING; RecomputeState(); break;
         case IDM_TOGGLE_AUTORUN:   ToggleAutorun(); break;
+        case IDM_THEME_LIGHT:      g_theme_mode = THEME_LIGHT; SaveConfig(); RecomputeState(); break;
+        case IDM_THEME_DARK:       g_theme_mode = THEME_DARK;  SaveConfig(); RecomputeState(); break;
+        case IDM_THEME_AUTO:       g_theme_mode = THEME_AUTO;  SaveConfig(); RecomputeState(); break;
         case IDM_EXIT:             if (g_cats[0].hwnd) DestroyWindow(g_cats[0].hwnd); break;
     }
 }
@@ -2378,7 +2408,7 @@ static void ShowCustomMenu(CatInstance *cat) {
     g_menu_root.is_sub = false;
     g_menu_root.hover_idx = -1;
     g_menu_root.dpi = c->dpi ? c->dpi : 96;
-    g_menu_root.dark = QueryDarkMode();
+    g_menu_root.dark = IsDarkThemeActive();
     g_menu_root.header_dot = StateDotColor(c->cur_state);
 
     wchar_t hdr[80];

@@ -36,12 +36,12 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 - **Left-click**: plays a 0.26s squash-and-stretch bounce animation; while sleeping, clicking a random number of consecutive times (3–7 clicks, `≤ 1.5s` apart) wakes the cat up with a little hop.
 - **Left-drag (pick up, toss & drop)**: smoothly glides the cat so its scruff aligns to the cursor (triangular outward cat ears, dangling swinging legs, downward-looking eyes, drooping tail) with an adaptive landing-spot indicator (soft dark shadow on light backgrounds, soft pale-lavender glow on dark backgrounds). By default, lifting vertically within `30 px` horizontally snaps back to its exact original spot; dragging beyond `30 px` unlocks the latch so slow releases land in place with zero downward drift, while flicking adds inertia sliding with soft screen-edge bounce. Enable **Gravity Drop to Bottom** in the context menu (`GravityDrop=1`) for parabolic drops to the taskbar edge.
 - **Petting & procedural pixel particles**: rubbing the cursor back and forth over the cat's head/upper body briefly triggers Happy with pixel hearts. Sleeping drifts `z / Z` particles upward, Happy spawns hearts, and waking from sleep or finishing a long Antigravity task (`≥ 60s` by default, tunable via `LongTaskSec`) hops with pixel stars.
-- **Hover**: shows a custom rounded status pill matching Windows light/dark theme (status dot + state and active source, e.g. `打字中 · wsl:Ubuntu`).
+- **Hover**: shows a custom rounded status pill (status dot + state and active source, e.g. `打字中 · wsl:Ubuntu`), defaulting to a cool light blue-gray palette with Light / Dark / Follow System modes.
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
-- **Context menu** (right-click the pet or tray icon; custom Win11 rounded light/dark card with 2-level grouping):
+- **Context menu** (right-click the pet or tray icon; custom Win11 rounded card with 2-level grouping):
   - Header showing current state and active cat count
   - Show / Hide, Multi-Cat Mode (spawns one cat per active session, up to 8, auto-despawns when finished)
-  - **Appearance & Physics** submenu: Always on Top, Click-Through, Gravity Drop to Bottom, Flip Horizontally, Scale (`0.75×`–`2.0×`)
+  - **Appearance & Physics** submenu: Always on Top, Click-Through, Gravity Drop to Bottom, Flip Horizontally, Scale (`0.75×`–`2.0×`), Light / Dark / Follow System theme
   - **State Preview** submenu: preview all 7 states / return to auto
   - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), Exit
 
@@ -125,6 +125,7 @@ ClickThrough=0
 GravityDrop=0
 FlipX=0
 MultiCat=0
+Theme=0
 Port=47832
 IdleToSleepTimeout=300
 StaleSessionTimeout=180
@@ -137,7 +138,7 @@ LongTaskSec=60
 
 ## Implementation Notes
 
-- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~61.5 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
+- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~62.0 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
 - Uses a single 32-bit premultiplied BGRA `CreateDIBSection`, nearest-neighbor scaling, `UpdateLayeredWindow`, and `PER_MONITOR_AWARE_V2` DPI awareness; both the context menu and hover status pill are custom-drawn with dynamic `dwmapi.dll` Win11 rounded corners and theme adaptation.
 - At build time, the 7 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~12.5 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
 
