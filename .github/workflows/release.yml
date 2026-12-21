@@ -1,0 +1,101 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Pillow for build-time asset baking
+        run: python -m pip install --upgrade pillow
+
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build zero-CRT binaries
+        run: .\build.ps1
+
+      - name: Package release archive and checksums
+        run: |
+          $stage = Join-Path $PWD 'dist\hachimi-deskpet-win-x64'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'hachimi-deskpet.exe', 'hachimi-hook.exe', 'LICENSE', 'README.md', 'DEPLOY.md' $stage
+          Copy-Item -Recurse 'plugin'  (Join-Path $stage 'plugin')
+          Copy-Item -Recurse 'scripts' (Join-Path $stage 'scripts')
+
+          $zipPath = Join-Path $PWD 'dist\hachimi-deskpet-win-x64.zip'
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+
+          $sums = @(
+            $zipPath,
+            (Join-Path $PWD 'hachimi-deskpet.exe'),
+            (Join-Path $PWD 'hachimi-hook.exe')
+          ) | ForEach-Object {
+            $h = (Get-FileHash -Path $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path $_ -Leaf)"
+          }
+          $sumsPath = Join-Path $PWD 'dist\SHA256SUMS.txt'
+          [System.IO.File]::WriteAllLines($sumsPath, $sums, (New-Object System.Text.UTF8Encoding($false)))
+
+          Write-Host "=== Release package ==="
+          Get-Item $zipPath, $sumsPath | Select-Object Name, Length | Format-Table -AutoSize
+          Get-Content $sumsPath
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hachimi-deskpet-win-x64
+          path: |
+            dist/hachimi-deskpet-win-x64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $notes = @"
+          ### 部署说明（无需编译环境）
+          1. 下载并解压 ``hachimi-deskpet-win-x64.zip``；
+          2. 在解压目录运行 ``.\scripts\install-local.ps1`` 安装 Windows（及 WSL2）Hook 插件；
+          3. 双击 ``hachimi-deskpet.exe`` 启动。
+
+          > 可执行文件未做商业代码签名，首次运行若弹出 Windows SmartScreen 提示，选择「更多信息 → 仍要运行」即可。你也可以按仓库内 ``DEPLOY.md`` 自行从源码编译。
+
+          ### 许可协议
+          本项目源代码基于 **GNU General Public License v3.0**（见 ``LICENSE``）；动画素材版权归原作者所有，不包含在 GPL-3.0 授权范围内。
+          "@
+          $notesFile = Join-Path $PWD 'dist\release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag 'dist/hachimi-deskpet-win-x64.zip' 'dist/SHA256SUMS.txt' --clobber
+          } else {
+            gh release create $tag 'dist/hachimi-deskpet-win-x64.zip' 'dist/SHA256SUMS.txt' `
+              --title "hachimi-deskpet-win $tag" `
+              --notes-file $notesFile `
+              --generate-notes
+          }

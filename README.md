@@ -1,6 +1,6 @@
 # hachimi-deskpet-win
 
-Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保留桌宠本体和 Antigravity 状态同步（无额度面板、上下文监控或 `agy` CLI 依赖），支持 Windows 本地、WSL2 和 SSH 远程 Linux。
+Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保留桌宠本体和 Antigravity 状态同步，支持 Windows 本地、WSL2 和 SSH 远程 Linux。
 
 <p align="center">
   <img src="./assets/01_idle.gif" alt="发呆" width="120" />
@@ -10,12 +10,6 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保
   <img src="./assets/05_sleeping.gif" alt="睡觉" width="120" />
 </p>
 
-## 特点
-
-- 体积小：`hachimi-deskpet.exe` 约 36.5 KB，`hachimi-hook.exe` 约 5.5 KB，运行时不依赖外部图片和第三方运行库。
-- 占用低：常驻私有内存约 2–3 MB，待机和隐藏到托盘时 CPU 占用接近 0%。
-- 不抢焦点：无边框透明置顶，透明区域鼠标穿透，不会打断编辑器或终端输入。
-- 多端同步：Windows、WSL2 和 SSH 远程 Linux 的状态可以汇总到同一只桌宠上。
 
 ## 状态说明
 
@@ -38,14 +32,34 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保
 - 鼠标悬停：显示当前状态和活跃来源（例如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）。
 - 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
 - 右键菜单（桌宠或托盘均可打开）：
-  - 顶部灰字显示当前状态和活跃会话数/来源（只读）
+  - 顶部灰字显示当前状态
   - 显示 / 隐藏、始终置顶、鼠标穿透
-  - 缩放倍率（`0.75×`、`1.0×`、`1.25×`、`1.5×`、`2.0×`，以脚底为锚点缩放）
+  - 缩放倍率
   - 手动预览 5 种状态 / 恢复自动
   - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）
   - 退出
 
+## 让 Agent 协助部署
+
+在 Antigravity 或其他支持终端的 Agent 中打开本仓库，直接发送：
+
+```text
+请参考项目中的 DEPLOY.md 帮我完成部署和验证。
+```
+
 ## 快速部署
+
+### 方式一：下载 Release 预编译包（推荐，无需编译环境）
+
+可执行文件为零 CRT 独立编译，不需要安装 MSVC、Windows SDK、Python 或 VC++ 运行库：
+
+1. 到 GitHub Releases 下载并解压 `hachimi-deskpet-win-x64.zip`；
+2. 在解压目录运行 `.\scripts\install-local.ps1` 安装 Windows（及 WSL2）Hook 插件；
+3. 双击 `hachimi-deskpet.exe` 启动。
+
+> 首次运行如遇到 Windows SmartScreen 提示（未购买商业代码签名），选择「更多信息 → 仍要运行」即可；介意的话可以选择下方源码构建。
+
+### 方式二：从源码离线构建
 
 环境要求：
 - MSVC 2022（BuildTools 或 Visual Studio）+ Windows SDK `10.0.22621.0`
@@ -120,7 +134,10 @@ StaleSessionTimeout=180
 
 ```text
 .
+├── .github/workflows/release.yml
 ├── build.ps1
+├── DEPLOY.md
+├── LICENSE
 ├── assets/
 │   ├── 01_idle.gif
 │   ├── 02_thinking.gif
@@ -144,7 +161,8 @@ StaleSessionTimeout=180
     └── deploy-remote.ps1
 ```
 
-## 来源与致谢
+## 来源与开源协议
 
-- 状态机、交互逻辑与脚底锚点对齐规则参考：[Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet)
-- `assets/` 中的 5 张像素猫动态 GIF 由 [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) 的 WebP 素材转换而来，版权归原作者所有，仅作个人学习与非商业用途。
+- **开源协议**：本项目源代码基于 [GNU General Public License v3.0](./LICENSE) 开源，遵循参考项目的开源协议。
+- **设计参考**：状态机、交互逻辑与脚底锚点对齐规则参考 [Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet)（GPL-3.0）。
+- **素材声明**：`assets/` 中的 5 张像素猫动态 GIF 由 [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) 的 WebP 素材转换而来（目前能找到的更早出处为 [@ShuhengWen 的推文](https://x.com/ShuhengWen/status/2134706890810782071)）。动画素材版权归原作者所有，**不包含在 GPL-3.0 授权范围内**，仅作个人交流与非商业用途；如涉及版权问题请联系删除。
