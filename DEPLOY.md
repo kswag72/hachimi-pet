@@ -13,7 +13,7 @@
 
 当前目录如果已存在 `hachimi-deskpet.exe` 和 `hachimi-hook.exe`（例如用户已解压 Release 包），直接跳到「步骤 2」。
 
-否则，如果本机没有安装 MSVC 2022 / Windows SDK / Python + Pillow，或者用户希望快速部署：
+否则，如果本机没有安装 MSVC 2022 / Windows SDK，或者用户希望快速部署：
 1. 从本仓库 GitHub Releases 页面下载最新的 `hachimi-deskpet-win-x64.zip`（以及可选的 `SHA256SUMS.txt` 校验哈希）。
 2. 解压到目标目录（如 `%USERPROFILE%\hachimi-deskpet-win`），确认目录中包含：
    - `hachimi-deskpet.exe`
@@ -27,12 +27,11 @@
 1. 检查本机编译环境：
    - **MSVC 2022（BuildTools 或 Visual Studio）**：`build.ps1` 会自动搜索常见安装路径；若部分 BuildTools 安装缺少 `Common7\Tools\VsDevCmd.bat`，脚本会自动回退为直接设置 `PATH`、`INCLUDE`、`LIB`。
    - **Windows SDK**：优先使用 `10.0.22621.0`，找不到时自动选用 `Windows Kits\10\Include` 下最新的 `10.*` 版本。
-   - **Python 3 + Pillow**（仅构建期使用）：优先 `C:\Python313\python.exe`，否则使用 `PATH` 中的 `python` / `python3`；确认可 `import PIL`。
 2. 在仓库根目录执行离线构建：
    ```powershell
    .\build.ps1
    ```
-   该脚本会读取本地 `assets\01_idle.gif` ~ `07_falling.gif`（无需联网），烘焙 `src\pet_assets.h`、图标与插件 logo，并以零 CRT（`/NODEFAULTLIB`）编译出 `hachimi-deskpet.exe`（约 `42.5 KB`）和 `hachimi-hook.exe`（约 `5.5 KB`）。
+   该脚本会先编译并运行纯 C 烘焙工具 `tools\bake_assets.c`（读取本地 `assets\01_idle.gif` ~ `07_falling.gif`，无需联网或 Python），生成 `src\pet_assets.h` 与 `assets\tray.ico`，再以零 CRT（`/NODEFAULTLIB`）编译出 `hachimi-deskpet.exe`（约 `57.0 KB`）和 `hachimi-hook.exe`（约 `5.5 KB`）。
    > 仅修改 C 源码时可使用 `.\build.ps1 -SkipBake` 跳过素材烘焙。
 
 ## 步骤 2：安装 Antigravity Hook 插件

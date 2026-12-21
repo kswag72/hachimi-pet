@@ -69,8 +69,7 @@ Both executables are compiled with zero CRT dependencies — no MSVC, Windows SD
 ### Option 2: Offline Build from Source
 
 Requirements:
-- MSVC 2022 (BuildTools or Visual Studio) + Windows SDK `10.0.22621.0`
-- Python 3 + Pillow (build time only, used to bake `assets/*.gif` into `src/pet_assets.h`)
+- MSVC 2022 (BuildTools or Visual Studio) + Windows SDK `10.0.22621.0` (100% pure C pipeline, **zero Python required**)
 
 The repository includes all 7 animated GIF sprites, so you can build offline, install the local plugins, and launch in one command:
 
@@ -138,7 +137,7 @@ LongTaskSec=60
 
 ## Implementation Notes
 
-- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~56.5 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
+- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~57.0 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
 - Uses a single 32-bit premultiplied BGRA `CreateDIBSection`, nearest-neighbor scaling, `UpdateLayeredWindow`, and `PER_MONITOR_AWARE_V2` DPI awareness; both the context menu and hover status pill are custom-drawn with dynamic `dwmapi.dll` Win11 rounded corners and theme adaptation.
 - At build time, the 7 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~12.5 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
 
@@ -165,8 +164,7 @@ LongTaskSec=60
 │   ├── hachimi-hook.c
 │   └── hachimi-deskpet.rc
 ├── tools/
-│   ├── bake_assets.py
-│   └── gen_pickup_gifs.py
+│   └── bake_assets.c
 ├── plugin/
 │   ├── plugin.json
 │   ├── hooks.win.json

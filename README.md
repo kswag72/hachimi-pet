@@ -73,8 +73,7 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 ### 方式二：从源码离线构建
 
 环境要求：
-- MSVC 2022（BuildTools 或 Visual Studio）+ Windows SDK `10.0.22621.0`
-- Python 3 + Pillow（仅构建期读取 `assets/*.gif` 生成 `src/pet_assets.h`，运行期不需要）
+- MSVC 2022（BuildTools 或 Visual Studio）+ Windows SDK `10.0.22621.0`（全链路纯 C，**零 Python 依赖**）
 
 仓库已自带 7 张透明动态 GIF 素材，克隆后可以直接离线构建、安装本地插件并启动：
 
@@ -142,7 +141,7 @@ LongTaskSec=60
 
 ## 实现简述
 
-- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 56.5 KB）仅静态依赖 6 个系统 DLL（已移除 `COMCTL32.dll`），`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
+- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 57.0 KB）仅静态依赖 6 个系统 DLL（已移除 `COMCTL32.dll`），`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
 - 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`；右键菜单与悬停状态胶囊均为自绘，动态调用 `dwmapi.dll` 启用 Win11 圆角与深浅色主题自适应。
 - 7 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 12.5 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
 
@@ -169,8 +168,7 @@ LongTaskSec=60
 │   ├── hachimi-hook.c
 │   └── hachimi-deskpet.rc
 ├── tools/
-│   ├── bake_assets.py
-│   └── gen_pickup_gifs.py
+│   └── bake_assets.c
 ├── plugin/
 │   ├── plugin.json
 │   ├── hooks.win.json

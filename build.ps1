@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Offline build script for hachimi-deskpet-win (zero-CRT pure Win32 C).
+    Zero-Python offline build script for hachimi-deskpet-win (pure Win32 C).
     Works on local MSVC BuildTools/VS installs and GitHub Actions windows-latest runners.
-    1. Runs tools\bake_assets.py on bundled assets\*.gif -> src\pet_assets.h, assets\tray.ico, plugin\assets\logo.png
-    2. Compiles hachimi-deskpet.exe and hachimi-hook.exe with MSVC + Windows SDK
-    3. Optionally installs local Antigravity plugins (-Install) and launches the deskpet (-Run)
+    1. Configures MSVC x64 + Windows SDK environment
+    2. Compiles & runs tools\bake_assets.c on bundled assets\*.gif -> src\pet_assets.h, assets\tray.ico
+    3. Compiles hachimi-deskpet.exe and hachimi-hook.exe (zero-CRT /NODEFAULTLIB)
+    4. Optionally installs local Antigravity plugins (-Install) and launches the deskpet (-Run)
 #>
 param(
     [switch]$SkipBake,
@@ -21,35 +22,18 @@ $AssetsDir = Join-Path $Root 'assets'
 $BuildDir  = Join-Path $Root 'build'
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
-# 1. Verify bundled sprite assets exist locally (GIF preferred, WebP fallback)
+# 1. Verify bundled sprite assets exist locally
 $Stems = @('01_idle', '02_thinking', '03_typing', '04_happy', '05_sleeping', '06_picked', '07_falling')
 if (-not $SkipBake) {
     foreach ($s in $Stems) {
-        $gif  = Join-Path $AssetsDir "$s.gif"
-        $webp = Join-Path $AssetsDir "$s.webp"
-        if (-not (Test-Path $gif) -and -not (Test-Path $webp)) {
-            throw "Missing local sprite asset '$s.gif' (or '$s.webp') in $AssetsDir"
+        $gif = Join-Path $AssetsDir "$s.gif"
+        if (-not (Test-Path $gif)) {
+            throw "Missing local sprite asset '$s.gif' in $AssetsDir"
         }
     }
 }
 
-# 2. Bake assets -> src\pet_assets.h + icons
-$Python = $null
-if (Test-Path 'C:\Python313\python.exe') {
-    $Python = 'C:\Python313\python.exe'
-} elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    $Python = (Get-Command python).Source
-} elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
-    $Python = (Get-Command python3).Source
-}
-if (-not $SkipBake) {
-    if (-not $Python) { throw "Python 3 not found. Install Python 3 with Pillow to bake assets." }
-    Write-Host "[bake] running tools\bake_assets.py with $Python"
-    & $Python (Join-Path $Root 'tools\bake_assets.py')
-    if ($LASTEXITCODE -ne 0) { throw "bake_assets.py failed with exit code $LASTEXITCODE" }
-}
-
-# 3. Setup MSVC x64 + Windows SDK environment
+# 2. Setup MSVC x64 + Windows SDK environment
 if ((Get-Command cl.exe -ErrorAction SilentlyContinue) -and (Get-Command rc.exe -ErrorAction SilentlyContinue)) {
     Write-Host "[msvc] using cl.exe and rc.exe from current PATH"
 } else {
@@ -115,6 +99,18 @@ if ((Get-Command cl.exe -ErrorAction SilentlyContinue) -and (Get-Command rc.exe 
             (Join-Path $SdkRoot "Lib\$SdkVer\um\x64")
         ) -join ';'
     }
+}
+
+# 3. Compile & run pure-C asset baker -> src\pet_assets.h + assets\tray.ico
+if (-not $SkipBake) {
+    $BakerExe = Join-Path $BuildDir 'bake_assets.exe'
+    $BakerObj = Join-Path $BuildDir 'bake_assets.obj'
+    Write-Host "[bake] compiling tools\bake_assets.c"
+    & cl.exe /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /DWIN32_LEAN_AND_MEAN /utf-8 "/Fo$BakerObj" "/Fe$BakerExe" (Join-Path $Root 'tools\bake_assets.c')
+    if ($LASTEXITCODE -ne 0) { throw "bake_assets.c compilation failed with exit code $LASTEXITCODE" }
+    Write-Host "[bake] running build\bake_assets.exe"
+    & $BakerExe
+    if ($LASTEXITCODE -ne 0) { throw "bake_assets.exe failed with exit code $LASTEXITCODE" }
 }
 
 # 4. Compile resource file

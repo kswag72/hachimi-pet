@@ -15,7 +15,3 @@ hachimi-deskpet.ini
 src/pet_assets.h
 assets/*.webp
 assets/tray.ico
-
-# Python cache
-__pycache__/
-*.py[cod]
