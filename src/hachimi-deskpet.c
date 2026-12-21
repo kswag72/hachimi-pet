@@ -184,6 +184,8 @@ static int              g_grab_orig_x = 0;
 static int              g_grab_orig_y = 0;
 static int              g_grab_off_x = 0;
 static int              g_grab_off_y = 0;
+static int              g_last_drag_dx = 0;
+static int              g_last_drag_dy = 0;
 static ULONGLONG        g_grab_start_ms = 0;
 static bool             g_grab_gliding = false;
 
@@ -754,11 +756,11 @@ static void ComputeLandingTarget(int winX, int winY, int *outX, int *outY) {
         }
     } else if (g_phys_mode == PHYS_PICKED || g_phys_mode == PHYS_FALLING) {
         int snapX = (int)(48.0f * (float)g_dpi / 96.0f + 0.5f);
-        int dx = tx - g_grab_orig_x;
-        if (dx < 0) dx = -dx;
-        if (dx <= snapX && ty < g_grab_orig_y) {
+        int downDeadzone = (int)(24.0f * (float)g_dpi / 96.0f + 0.5f);
+        int adx = g_last_drag_dx < 0 ? -g_last_drag_dx : g_last_drag_dx;
+        if (adx <= snapX && g_last_drag_dy <= downDeadzone) {
             ty = g_grab_orig_y;
-            if (dx <= snapX / 2) tx = g_grab_orig_x;
+            if (adx <= snapX / 2) tx = g_grab_orig_x;
         }
     }
     *outX = tx;
@@ -870,10 +872,23 @@ static void UpdateDropShadow(void) {
 static void UpdatePickedPositionFromCursor(void) {
     POINT pt;
     GetCursorPos(&pt);
+    int dxC = pt.x - g_drag_start_cursor.x;
+    int dyC = pt.y - g_drag_start_cursor.y;
+    g_last_drag_dx = dxC;
+    g_last_drag_dy = dyC;
+
     int sx = 0, sy = 0;
     GetScruffOffsetPx(&sx, &sy);
     int targetX = pt.x - sx;
     int targetY = pt.y - sy;
+
+    int snapX = (int)(48.0f * (float)g_dpi / 96.0f + 0.5f);
+    int downDeadzone = (int)(24.0f * (float)g_dpi / 96.0f + 0.5f);
+    int adx = dxC < 0 ? -dxC : dxC;
+    bool keepFloor = (!g_gravity_drop && adx <= snapX && dyC <= downDeadzone);
+    if (keepFloor && targetY > g_grab_orig_y) {
+        targetY = g_grab_orig_y;
+    }
 
     float remain = 0.0f;
     if (g_grab_gliding) {
@@ -890,6 +905,11 @@ static void UpdatePickedPositionFromCursor(void) {
 
     g_win_x = targetX + (int)((float)g_grab_off_x * remain);
     g_win_y = targetY + (int)((float)g_grab_off_y * remain);
+    if (keepFloor && g_win_y > g_grab_orig_y) {
+        g_win_y = g_grab_orig_y;
+    }
+    ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
+
     SetWindowPos(g_hwnd, NULL, g_win_x, g_win_y, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     UpdateDropShadow();
@@ -1706,6 +1726,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_drag_start_win_y = g_win_y;
             g_grab_orig_x = g_win_x;
             g_grab_orig_y = g_win_y;
+            g_last_drag_dx = 0;
+            g_last_drag_dy = 0;
             SetCapture(hwnd);
             return 0;
 
