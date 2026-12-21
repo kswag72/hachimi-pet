@@ -2,7 +2,7 @@
 
 **中文** | [English](./README.en.md)
 
-Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保留桌宠本体和 Antigravity 状态同步，支持 Windows 本地、WSL2 和 SSH 远程 Linux。
+Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持 Windows 本地、WSL2 和 SSH 远程 Linux。
 
 <p align="center">
   <img src="./assets/01_idle.gif" alt="发呆" width="120" />

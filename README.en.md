@@ -2,7 +2,7 @@
 
 [中文](./README.md) | **English**
 
-A lightweight Hachimi pixel cat desktop pet for Windows, written in pure Win32 C. It keeps only the desktop pet and Antigravity status sync (no quota panel, context monitor, or `agy` CLI dependency), and supports Windows local, WSL2, and SSH remote Linux environments.
+A lightweight Hachimi pixel cat desktop pet for Windows, written in pure Win32 C. Supports Windows local, WSL2, and SSH remote Linux environments.
 
 <p align="center">
   <img src="./assets/01_idle.gif" alt="Idle" width="120" />
