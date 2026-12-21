@@ -14,7 +14,7 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保
 
 
 > [!TIP]
-> ~~因为刷[视频](https://zh.wikipedia.org/wiki/%E6%8A%96%E9%9F%B3)看见[极其](<https://zh.wikipedia.org/wiki/Gemini_(%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B)>)[心动](https://zh.wiktionary.org/wiki/%E5%BF%83%E5%8B%95)的pet插件却发现不支持[窗户](https://zh.wikipedia.org/wiki/Windows),于是出离[愤怒](https://zh.wikipedia.org/zh-cn/%E6%86%A4%E6%80%92),愤而使用[溜溜梅](https://zh.wikipedia.org/wiki/%E5%A4%A7%E5%9E%8B%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B)并在一[普朗克时间](https://zh.wikipedia.org/wiki/%E6%99%AE%E6%9C%97%E5%85%8B%E6%99%82%E9%96%93)内,通过[许愿](https://zh.wikipedia.org/zh-cn/Vibe_coding)在[搞完](https://zh.wikipedia.org/wiki/%E7%9D%BE%E4%B8%B8)爆炸之前制造出一份离奇[大份](https://zh.wikipedia.org/wiki/%E7%B3%9E%E4%BE%BF)~~
+> ~~因为刷[视频](https://zh.wikipedia.org/wiki/%E6%8A%96%E9%9F%B3)看见[极其](<https://zh.wikipedia.org/wiki/Gemini_(%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B)>)[心动](https://zh.wiktionary.org/wiki/%E5%BF%83%E5%8B%95)的pet插件却发现不支持[窗户](https://zh.wikipedia.org/wiki/Windows),于是出离[愤怒](https://zh.wikipedia.org/zh-cn/%E6%86%A4%E6%80%92),愤而使用[溜溜梅](https://zh.wikipedia.org/wiki/%E5%A4%A7%E5%9E%8B%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B)在一[普朗克时间](https://zh.wikipedia.org/wiki/%E6%99%AE%E6%9C%97%E5%85%8B%E6%99%82%E9%96%93)内,通过[许愿](https://zh.wikipedia.org/zh-cn/Vibe_coding)在[搞完](https://zh.wikipedia.org/wiki/%E7%9D%BE%E4%B8%B8)爆炸之前制造出一份离奇[大份](https://zh.wikipedia.org/wiki/%E7%B3%9E%E4%BE%BF)~~
 
 ## 状态说明
 
