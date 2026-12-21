@@ -69,7 +69,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 
 /* Particles & velocity history */
 #define MAX_PARTICLES           10
-#define VEL_HIST_N              4
+#define VEL_HIST_N              8
 
 /* Sessions & IPC limits */
 #define MAX_SESSIONS            64
@@ -954,10 +954,17 @@ static void UpdatePickedPositionFromCursor(void) {
     POINT pt;
     GetCursorPos(&pt);
     ULONGLONG now = GetTickCount64();
-    g_vel_hist[g_vel_idx].pt = pt;
-    g_vel_hist[g_vel_idx].t_ms = now;
-    g_vel_idx = (g_vel_idx + 1) % VEL_HIST_N;
-    if (g_vel_cnt < VEL_HIST_N) g_vel_cnt++;
+    int slot = g_vel_idx;
+    if (g_vel_cnt > 0) {
+        int lastIdx = (g_vel_idx + VEL_HIST_N - 1) % VEL_HIST_N;
+        if (now - g_vel_hist[lastIdx].t_ms < 8ULL) slot = lastIdx;
+    }
+    g_vel_hist[slot].pt = pt;
+    g_vel_hist[slot].t_ms = now;
+    if (slot == g_vel_idx) {
+        g_vel_idx = (g_vel_idx + 1) % VEL_HIST_N;
+        if (g_vel_cnt < VEL_HIST_N) g_vel_cnt++;
+    }
 
     int dxC = pt.x - g_drag_start_cursor.x;
     int dyC = pt.y - g_drag_start_cursor.y;
@@ -1011,7 +1018,7 @@ static void ComputeReleaseVelocity(float *outVx, float *outVy) {
     if (g_vel_cnt < 2) return;
     int newestIdx = (g_vel_idx + VEL_HIST_N - 1) % VEL_HIST_N;
     VelSample newest = g_vel_hist[newestIdx];
-    if (GetTickCount64() - newest.t_ms > 100ULL) return;
+    if (GetTickCount64() - newest.t_ms > 120ULL) return;
 
     VelSample older = newest;
     bool found = false;
@@ -1019,7 +1026,7 @@ static void ComputeReleaseVelocity(float *outVx, float *outVy) {
         int idx = (newestIdx + VEL_HIST_N - i) % VEL_HIST_N;
         VelSample s = g_vel_hist[idx];
         ULONGLONG dtMs = newest.t_ms - s.t_ms;
-        if (dtMs <= 95ULL && dtMs >= 12ULL) {
+        if (dtMs <= 140ULL && dtMs >= 8ULL) {
             older = s;
             found = true;
         }
@@ -1601,6 +1608,9 @@ static void RecomputeState(void) {
             g_wake_click_count = 0;
             g_wake_clicks_needed = RollWakeClicks();
             g_last_zzz_ms = now;
+            g_pet_reversals = 0;
+            g_pet_dir = 0;
+            g_pet_accum_dx = 0;
         } else {
             g_wake_click_count = 0;
             g_wake_clicks_needed = 0;
@@ -2046,6 +2056,21 @@ static void ShowContextMenu(void) {
  * Window Procedure
  * ============================================================================ */
 
+static void EnterLandingState(HWND hwnd) {
+    HideDropShadow();
+    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    g_phys_mode = PHYS_LANDING;
+    g_cur_state = PET_STATE_FALLING;
+    g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
+    if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
+    StartLandingBounce();
+    RecomputeState();
+    RenderCurrentFrame();
+    ScheduleAnimTimer();
+    SaveConfig();
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == g_msgTaskbarCreated && g_msgTaskbarCreated != 0) {
         AddOrUpdateTrayIcon(true);
@@ -2173,11 +2198,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
                     bool startedSlide = false;
                     if (!g_gravity_drop && !g_in_place_locked) {
-                        float minFlick = 480.0f * dpiScale;
+                        float minFlick = 220.0f * dpiScale;
                         if (rvx * rvx + rvy * rvy > minFlick * minFlick) {
-                            rvx *= 0.55f;
-                            rvy *= 0.55f;
-                            float maxS = 900.0f * dpiScale;
+                            rvx *= 0.90f;
+                            rvy *= 0.90f;
+                            float maxS = 1500.0f * dpiScale;
                             if (rvx > maxS) rvx = maxS; else if (rvx < -maxS) rvx = -maxS;
                             if (rvy > maxS) rvy = maxS; else if (rvy < -maxS) rvy = -maxS;
                             g_phys_mode = PHYS_SLIDING;
@@ -2200,10 +2225,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (startedSlide) {
                         /* handled above */
                     } else if (g_gravity_drop) {
-                        bool tossed = (rvx > 180.0f * dpiScale || rvx < -180.0f * dpiScale || rvy < -220.0f * dpiScale);
-                        float maxVx = 1200.0f * dpiScale;
+                        bool tossed = (rvx > 120.0f * dpiScale || rvx < -120.0f * dpiScale || rvy < -150.0f * dpiScale);
+                        float maxVx = 1700.0f * dpiScale;
                         if (rvx > maxVx) rvx = maxVx; else if (rvx < -maxVx) rvx = -maxVx;
-                        if (rvy < -850.0f * dpiScale) rvy = -850.0f * dpiScale;
+                        if (rvy < -1250.0f * dpiScale) rvy = -1250.0f * dpiScale;
                         if (rvy > 700.0f * dpiScale) rvy = 700.0f * dpiScale;
                         if (g_win_y < targetY - 2 || tossed) {
                             g_phys_mode = PHYS_FALLING;
@@ -2221,18 +2246,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                             ScheduleAnimTimer();
                             SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
                         } else {
-                            HideDropShadow();
-                            SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                            g_phys_mode = PHYS_LANDING;
-                            g_cur_state = PET_STATE_FALLING;
-                            g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
-                            if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
-                            StartLandingBounce();
-                            RecomputeState();
-                            RenderCurrentFrame();
-                            ScheduleAnimTimer();
-                            SaveConfig();
+                            EnterLandingState(hwnd);
                         }
                     } else if (g_win_y < targetY - 2) {
                         g_phys_mode = PHYS_FALLING;
@@ -2250,18 +2264,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         ScheduleAnimTimer();
                         SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
                     } else {
-                        HideDropShadow();
-                        SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        g_phys_mode = PHYS_LANDING;
-                        g_cur_state = PET_STATE_FALLING;
-                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
-                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
-                        StartLandingBounce();
-                        RecomputeState();
-                        RenderCurrentFrame();
-                        ScheduleAnimTimer();
-                        SaveConfig();
+                        EnterLandingState(hwnd);
                     }
                 } else if (g_cur_state == PET_STATE_SLEEPING && g_phys_mode == PHYS_NONE) {
                     ULONGLONG now = GetTickCount64();
@@ -2359,7 +2362,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (dt > 0.050f) dt = 0.050f;
 
                     float dpiScale = (float)g_dpi / 96.0f;
-                    float xDamp = 1.0f - 0.8f * dt;
+                    float xDamp = 1.0f - 0.35f * dt;
                     if (xDamp < 0.0f) xDamp = 0.0f;
                     g_fall_x += g_fall_vx * dt;
                     g_fall_vx *= xDamp;
@@ -2378,10 +2381,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         float maxX = (float)(wa->right - g_buf_w);
                         if (g_fall_x < (float)wa->left) {
                             g_fall_x = (float)wa->left;
-                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.76f;
                         } else if (g_fall_x > maxX) {
                             g_fall_x = maxX;
-                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.76f;
                         }
                         if (g_fall_y < (float)wa->top) {
                             g_fall_y = (float)wa->top;
@@ -2396,18 +2399,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (g_fall_y >= (float)g_fall_ground_y && g_fall_vy >= 0.0f) {
                         g_win_y = g_fall_ground_y;
                         KillTimer(hwnd, TIMER_PHYSICS);
-                        HideDropShadow();
-                        SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        g_phys_mode = PHYS_LANDING;
-                        g_cur_state = PET_STATE_FALLING;
-                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
-                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
-                        StartLandingBounce();
-                        RecomputeState();
-                        RenderCurrentFrame();
-                        ScheduleAnimTimer();
-                        SaveConfig();
+                        EnterLandingState(hwnd);
                     } else {
                         g_win_y = (int)(g_fall_y + 0.5f);
                         SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
@@ -2424,7 +2416,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     float dpiScale = (float)g_dpi / 96.0f;
                     g_fall_x += g_fall_vx * dt;
                     g_fall_y += g_fall_vy * dt;
-                    float damp = 1.0f - 6.5f * dt;
+                    float damp = 1.0f - 2.6f * dt;
                     if (damp < 0.2f) damp = 0.2f;
                     g_fall_vx *= damp;
                     g_fall_vy *= damp;
@@ -2440,17 +2432,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         float maxY = (float)(wa->bottom - g_buf_h);
                         if (g_fall_x < (float)wa->left) {
                             g_fall_x = (float)wa->left;
-                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.74f;
                         } else if (g_fall_x > maxX) {
                             g_fall_x = maxX;
-                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.74f;
                         }
                         if (g_fall_y < (float)wa->top) {
                             g_fall_y = (float)wa->top;
-                            if (g_fall_vy < 0.0f) g_fall_vy = -g_fall_vy * 0.62f;
+                            if (g_fall_vy < 0.0f) g_fall_vy = -g_fall_vy * 0.74f;
                         } else if (g_fall_y > maxY) {
                             g_fall_y = maxY;
-                            if (g_fall_vy > 0.0f) g_fall_vy = -g_fall_vy * 0.62f;
+                            if (g_fall_vy > 0.0f) g_fall_vy = -g_fall_vy * 0.74f;
                         }
                     }
 
@@ -2459,18 +2451,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-                    float stopV = 65.0f * dpiScale;
+                    float stopV = 45.0f * dpiScale;
                     if (g_fall_vx * g_fall_vx + g_fall_vy * g_fall_vy < stopV * stopV) {
                         KillTimer(hwnd, TIMER_PHYSICS);
-                        g_phys_mode = PHYS_LANDING;
-                        g_cur_state = PET_STATE_FALLING;
-                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
-                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
-                        StartLandingBounce();
-                        RecomputeState();
-                        RenderCurrentFrame();
-                        ScheduleAnimTimer();
-                        SaveConfig();
+                        EnterLandingState(hwnd);
                     }
                 } else {
                     KillTimer(hwnd, TIMER_PHYSICS);
