@@ -126,6 +126,7 @@ GravityDrop=0
 Port=47832
 IdleToSleepTimeout=300
 StaleSessionTimeout=180
+MinStateHoldMs=650
 ```
 
 - Set `HACHIMI_PORT` to override the listener port. Hook clients also accept `HACHIMI_HOST`, `HACHIMI_PORT`, and `HACHIMI_SRC`.

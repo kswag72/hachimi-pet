@@ -127,6 +127,7 @@ GravityDrop=0
 Port=47832
 IdleToSleepTimeout=300
 StaleSessionTimeout=180
+MinStateHoldMs=650
 ```
 
 - 可通过环境变量 `HACHIMI_PORT` 覆盖桌宠监听端口；Hook 客户端支持 `HACHIMI_HOST`、`HACHIMI_PORT`、`HACHIMI_SRC`。

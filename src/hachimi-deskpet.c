@@ -152,6 +152,7 @@ static bool             g_visible = true;
 static int              g_port = 47832;
 static DWORD            g_idle_to_sleep_sec = 300;
 static DWORD            g_stale_session_sec = 180;
+static DWORD            g_min_state_hold_ms = 650;
 static bool             g_gravity_drop = false;
 
 /* DIB surface */
@@ -192,6 +193,7 @@ static bool             g_in_place_locked = false;
 
 /* Animation & bounce */
 static PetAnimState     g_cur_state = PET_STATE_IDLE;
+static ULONGLONG        g_state_entered_ms = 0;
 static int              g_preview_state = -1; /* -1 = auto */
 static uint16_t         g_frame_idx = 0;
 static bool             g_bouncing = false;
@@ -493,6 +495,9 @@ static void LoadConfig(void) {
 
     DWORD staleSec = (DWORD)GetPrivateProfileIntW(L"Settings", L"StaleSessionTimeout", 180, g_iniPath);
     if (staleSec >= 5 && staleSec <= 86400) g_stale_session_sec = staleSec;
+
+    DWORD holdMs = (DWORD)GetPrivateProfileIntW(L"Settings", L"MinStateHoldMs", 650, g_iniPath);
+    if (holdMs <= 5000) g_min_state_hold_ms = holdMs;
 
     g_gravity_drop = GetPrivateProfileIntW(L"Settings", L"GravityDrop", 0, g_iniPath) != 0;
 }
@@ -1240,23 +1245,42 @@ static void RecomputeState(void) {
         if (nextDeadline == 0 || sleepAt < nextDeadline) nextDeadline = sleepAt;
     }
 
+    PetAnimState target;
+    bool isPhys = false;
+    bool isPreview = false;
+    if (g_phys_mode == PHYS_PICKED) {
+        target = PET_STATE_PICKED;
+        isPhys = true;
+    } else if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_LANDING) {
+        target = PET_STATE_FALLING;
+        isPhys = true;
+    } else if (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT) {
+        target = (PetAnimState)g_preview_state;
+        isPreview = true;
+    } else {
+        target = autoState;
+    }
+
+    /* Minimum state dwell time so rapid hook bursts don't cause 1-frame flashes */
+    if (!isPhys && !isPreview && target != g_cur_state && g_min_state_hold_ms > 0) {
+        bool wakingUp = ((g_cur_state == PET_STATE_IDLE || g_cur_state == PET_STATE_SLEEPING) &&
+                         (target == PET_STATE_THINKING || target == PET_STATE_TYPING || target == PET_STATE_HAPPY));
+        bool leavingPhys = (g_cur_state == PET_STATE_PICKED || g_cur_state == PET_STATE_FALLING);
+        if (!wakingUp && !leavingPhys) {
+            ULONGLONG holdUntil = g_state_entered_ms + (ULONGLONG)g_min_state_hold_ms;
+            if (now < holdUntil) {
+                target = g_cur_state;
+                if (nextDeadline == 0 || holdUntil < nextDeadline) nextDeadline = holdUntil;
+            }
+        }
+    }
+
     if (nextDeadline > now) {
         ULONGLONG wait = nextDeadline - now;
         if (wait > 0x7FFFFFF0ULL) wait = 0x7FFFFFF0ULL;
         SetTimer(g_hwnd, TIMER_STATE_CHECK, (UINT)wait + 20, NULL);
     } else {
         KillTimer(g_hwnd, TIMER_STATE_CHECK);
-    }
-
-    PetAnimState target;
-    if (g_phys_mode == PHYS_PICKED) {
-        target = PET_STATE_PICKED;
-    } else if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_LANDING) {
-        target = PET_STATE_FALLING;
-    } else if (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT) {
-        target = (PetAnimState)g_preview_state;
-    } else {
-        target = autoState;
     }
 
     char joinedUtf8[256];
@@ -1321,6 +1345,7 @@ static void RecomputeState(void) {
 
     if (target != g_cur_state) {
         g_cur_state = target;
+        g_state_entered_ms = now;
         g_frame_idx = 0;
         if (g_visible) {
             RenderCurrentFrame();
@@ -2076,6 +2101,7 @@ void RawEntry(void) {
     }
 
     g_last_activity_ms = GetTickCount64();
+    g_state_entered_ms = g_last_activity_ms;
     AddOrUpdateTrayIcon(true);
     RecomputeState();
 
