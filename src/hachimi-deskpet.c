@@ -61,6 +61,11 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define LAND_BOUNCE_DURATION_MS 300
 #define GRAB_GLIDE_DURATION_MS  110
 
+/* Random consecutive clicks to wake up from sleeping */
+#define WAKE_CLICKS_MIN         3
+#define WAKE_CLICKS_MAX         7
+#define WAKE_CLICK_WINDOW_MS    1500
+
 /* Sessions & IPC limits */
 #define MAX_SESSIONS            64
 #define MAX_SRC_LEN             48
@@ -215,6 +220,10 @@ static int              g_drag_start_win_x = 0;
 static int              g_drag_start_win_y = 0;
 static bool             g_tracking_mouse = false;
 static bool             g_tooltip_visible = false;
+static uint32_t         g_rng_state = 0;
+static int              g_wake_click_count = 0;
+static int              g_wake_clicks_needed = 0;
+static ULONGLONG        g_wake_last_click_ms = 0;
 
 /* State machine */
 static SessionEntry     g_sessions[MAX_SESSIONS];
@@ -371,6 +380,24 @@ static void Utf8ToWide(const char *src, wchar_t *dst, int dst_cap) {
     int n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_cap);
     if (n <= 0) dst[0] = L'\0';
     dst[dst_cap - 1] = L'\0';
+}
+
+static uint32_t NextRand32(void) {
+    uint32_t x = g_rng_state;
+    if (x == 0) {
+        x = (uint32_t)(GetTickCount64() ^ __rdtsc() ^ ((uint64_t)GetCurrentProcessId() << 16));
+        if (x == 0) x = 0x9E3779B9u;
+    }
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_rng_state = x;
+    return x;
+}
+
+static int RollWakeClicks(void) {
+    g_rng_state ^= (uint32_t)(GetTickCount64() ^ __rdtsc());
+    return WAKE_CLICKS_MIN + (int)(NextRand32() % (uint32_t)(WAKE_CLICKS_MAX - WAKE_CLICKS_MIN + 1));
 }
 
 static const wchar_t *StateLabelZh(PetAnimState st) {
@@ -1264,7 +1291,8 @@ static void RecomputeState(void) {
     /* Minimum state dwell time so rapid hook bursts don't cause 1-frame flashes */
     if (!isPhys && !isPreview && target != g_cur_state && g_min_state_hold_ms > 0) {
         bool wakingUp = ((g_cur_state == PET_STATE_IDLE || g_cur_state == PET_STATE_SLEEPING) &&
-                         (target == PET_STATE_THINKING || target == PET_STATE_TYPING || target == PET_STATE_HAPPY));
+                         (target == PET_STATE_THINKING || target == PET_STATE_TYPING || target == PET_STATE_HAPPY)) ||
+                        (g_cur_state == PET_STATE_SLEEPING && target == PET_STATE_IDLE);
         bool leavingPhys = (g_cur_state == PET_STATE_PICKED || g_cur_state == PET_STATE_FALLING);
         if (!wakingUp && !leavingPhys) {
             ULONGLONG holdUntil = g_state_entered_ms + (ULONGLONG)g_min_state_hold_ms;
@@ -1347,6 +1375,13 @@ static void RecomputeState(void) {
         g_cur_state = target;
         g_state_entered_ms = now;
         g_frame_idx = 0;
+        if (target == PET_STATE_SLEEPING) {
+            g_wake_click_count = 0;
+            g_wake_clicks_needed = RollWakeClicks();
+        } else {
+            g_wake_click_count = 0;
+            g_wake_clicks_needed = 0;
+        }
         if (g_visible) {
             RenderCurrentFrame();
             ScheduleAnimTimer();
@@ -1831,6 +1866,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         RenderCurrentFrame();
                         ScheduleAnimTimer();
                         SaveConfig();
+                    }
+                } else if (g_cur_state == PET_STATE_SLEEPING && g_phys_mode == PHYS_NONE) {
+                    ULONGLONG now = GetTickCount64();
+                    if (g_wake_clicks_needed < WAKE_CLICKS_MIN || g_wake_clicks_needed > WAKE_CLICKS_MAX) {
+                        g_wake_clicks_needed = RollWakeClicks();
+                    }
+                    if (g_wake_click_count > 0 && (now - g_wake_last_click_ms) > WAKE_CLICK_WINDOW_MS) {
+                        g_wake_click_count = 0;
+                    }
+                    g_wake_last_click_ms = now;
+                    g_wake_click_count++;
+                    if (g_wake_click_count >= g_wake_clicks_needed) {
+                        g_wake_click_count = 0;
+                        g_wake_clicks_needed = 0;
+                        g_last_activity_ms = now;
+                        if (g_preview_state == PET_STATE_SLEEPING) {
+                            g_preview_state = -1;
+                        }
+                        RecomputeState();
+                        StartLandingBounce();
+                        RenderCurrentFrame();
+                    } else {
+                        StartBounce();
                     }
                 } else {
                     StartBounce();

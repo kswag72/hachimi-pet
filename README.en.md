@@ -33,7 +33,7 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 
 ## Usage
 
-- **Left-click**: plays a 0.26s squash-and-stretch bounce animation.
+- **Left-click**: plays a 0.26s squash-and-stretch bounce animation; while sleeping, clicking a random number of consecutive times (3–7 clicks, `≤ 1.5s` apart) wakes the cat up with a little hop.
 - **Left-drag (pick up & drop)**: smoothly glides the cat so its scruff aligns to the cursor (triangular outward cat ears, dangling swinging legs, downward-looking eyes, drooping tail) with an adaptive landing-spot indicator (soft dark shadow on light backgrounds, soft pale-lavender glow on dark backgrounds). By default, lifting vertically within `30 px` horizontally snaps back to its exact original spot; dragging beyond `30 px` unlocks the snap latch and lands in place with a cushioned limb-retraction bounce and zero downward drift. Enable **Gravity Drop to Bottom** in the context menu (`GravityDrop=1`) to drop to the taskbar edge.
 - **Hover**: shows the current state and active sources (e.g. `打字中 · win, wsl:Ubuntu, ssh:thinkbook`).
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
