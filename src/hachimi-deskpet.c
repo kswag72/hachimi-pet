@@ -44,6 +44,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define TIMER_ANIM              1
 #define TIMER_BOUNCE            2
 #define TIMER_STATE_CHECK       3
+#define TIMER_PHYSICS           4
 
 /* Stage padding in 132x140 logical units so squash/stretch never clips */
 #define STAGE_PAD_LEFT          8
@@ -55,8 +56,9 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define CANVAS_ANCHOR_X         (PET_ANCHOR_X + STAGE_PAD_LEFT)                  /* 72  */
 #define CANVAS_ANCHOR_Y         (PET_ANCHOR_Y + STAGE_PAD_TOP)                   /* 148 */
 
-/* Bounce animation: 0.26s, 5 keyframes */
+/* Bounce animations: click (0.26s) and landing cushion (0.30s) */
 #define BOUNCE_DURATION_MS      260
+#define LAND_BOUNCE_DURATION_MS 300
 
 /* Sessions & IPC limits */
 #define MAX_SESSIONS            64
@@ -82,6 +84,8 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_PREVIEW_TYPING      1023
 #define IDM_PREVIEW_HAPPY       1024
 #define IDM_PREVIEW_SLEEPING    1025
+#define IDM_PREVIEW_PICKED      1026
+#define IDM_PREVIEW_FALLING     1027
 #define IDM_TOGGLE_AUTORUN      1030
 #define IDM_EXIT                1099
 
@@ -111,6 +115,13 @@ typedef struct HookEventMsg {
     char src[MAX_SRC_LEN];
 } HookEventMsg;
 
+typedef enum PhysMode {
+    PHYS_NONE = 0,
+    PHYS_PICKED = 1,
+    PHYS_FALLING = 2,
+    PHYS_LANDING = 3
+} PhysMode;
+
 /* Global state */
 static HWND             g_hwnd = NULL;
 static HWND             g_tooltip = NULL;
@@ -137,6 +148,7 @@ static bool             g_visible = true;
 static int              g_port = 47832;
 static DWORD            g_idle_to_sleep_sec = 300;
 static DWORD            g_stale_session_sec = 180;
+static bool             g_gravity_drop = true;
 
 /* DIB surface */
 static HDC              g_mem_dc = NULL;
@@ -155,7 +167,15 @@ static PetAnimState     g_cur_state = PET_STATE_IDLE;
 static int              g_preview_state = -1; /* -1 = auto */
 static uint16_t         g_frame_idx = 0;
 static bool             g_bouncing = false;
+static bool             g_landing_bounce = false;
 static ULONGLONG        g_bounce_start_ms = 0;
+
+/* Pick-up & gravity fall physics */
+static PhysMode         g_phys_mode = PHYS_NONE;
+static float            g_fall_y = 0.0f;
+static float            g_fall_vy = 0.0f;
+static int              g_fall_ground_y = 0;
+static ULONGLONG        g_fall_last_ms = 0;
 
 /* Mouse interaction */
 static bool             g_mouse_down = false;
@@ -330,6 +350,8 @@ static const wchar_t *StateLabelZh(PetAnimState st) {
         case PET_STATE_TYPING:   return L"打字中";
         case PET_STATE_HAPPY:    return L"开心";
         case PET_STATE_SLEEPING: return L"睡觉中";
+        case PET_STATE_PICKED:   return L"被拎起";
+        case PET_STATE_FALLING:  return L"下落中";
         default:                 return L"发呆";
     }
 }
@@ -341,6 +363,8 @@ static const char *StateNameEn(PetAnimState st) {
         case PET_STATE_TYPING:   return "typing";
         case PET_STATE_HAPPY:    return "happy";
         case PET_STATE_SLEEPING: return "sleeping";
+        case PET_STATE_PICKED:   return "picked";
+        case PET_STATE_FALLING:  return "falling";
         default:                 return "idle";
     }
 }
@@ -441,6 +465,8 @@ static void LoadConfig(void) {
 
     DWORD staleSec = (DWORD)GetPrivateProfileIntW(L"Settings", L"StaleSessionTimeout", 180, g_iniPath);
     if (staleSec >= 5 && staleSec <= 86400) g_stale_session_sec = staleSec;
+
+    g_gravity_drop = GetPrivateProfileIntW(L"Settings", L"GravityDrop", 1, g_iniPath) != 0;
 }
 
 static void SaveConfig(void) {
@@ -588,24 +614,37 @@ static void GetBounceScale(float *out_sx, float *out_sy) {
     *out_sy = 1.0f;
     if (!g_bouncing) return;
 
+    ULONGLONG dur = g_landing_bounce ? LAND_BOUNCE_DURATION_MS : BOUNCE_DURATION_MS;
     ULONGLONG elapsed = GetTickCount64() - g_bounce_start_ms;
-    if (elapsed >= BOUNCE_DURATION_MS) {
+    if (elapsed >= dur) {
         g_bouncing = false;
+        g_landing_bounce = false;
         if (g_hwnd) KillTimer(g_hwnd, TIMER_BOUNCE);
         return;
     }
 
-    static const float kt[5]  = { 0.00f, 0.20f, 0.54f, 0.80f, 1.00f };
-    static const float ksx[5] = { 1.00f, 1.08f, 0.97f, 1.02f, 1.00f };
-    static const float ksy[5] = { 1.00f, 0.84f, 1.04f, 0.99f, 1.00f };
+    static const float kt[5]   = { 0.00f, 0.20f, 0.54f, 0.80f, 1.00f };
+    static const float ksx[5]  = { 1.00f, 1.08f, 0.97f, 1.02f, 1.00f };
+    static const float ksy[5]  = { 1.00f, 0.84f, 1.04f, 0.99f, 1.00f };
+    static const float lsx[5]  = { 1.00f, 1.10f, 0.95f, 1.03f, 1.00f };
+    static const float lsy[5]  = { 1.00f, 0.82f, 1.06f, 0.97f, 1.00f };
 
-    float t = (float)elapsed / (float)BOUNCE_DURATION_MS;
+    const float *psx = g_landing_bounce ? lsx : ksx;
+    const float *psy = g_landing_bounce ? lsy : ksy;
+
+    float t = (float)elapsed / (float)dur;
     int i = 0;
     while (i < 3 && t > kt[i + 1]) ++i;
     float span = kt[i + 1] - kt[i];
     float f = span > 0.0f ? (t - kt[i]) / span : 0.0f;
-    *out_sx = ksx[i] + (ksx[i + 1] - ksx[i]) * f;
-    *out_sy = ksy[i] + (ksy[i + 1] - ksy[i]) * f;
+    *out_sx = psx[i] + (psx[i + 1] - psx[i]) * f;
+    *out_sy = psy[i] + (psy[i + 1] - psy[i]) * f;
+}
+
+static void GetScruffOffsetPx(int *ox, int *oy) {
+    float renderScale = g_scale * ((float)g_dpi / 96.0f);
+    *ox = (int)((PET_SCRUFF_STAGE_X + STAGE_PAD_LEFT) * renderScale + 0.5f);
+    *oy = (int)((PET_SCRUFF_STAGE_Y + STAGE_PAD_TOP)  * renderScale + 0.5f);
 }
 
 static void ClampToMonitor(int *px, int *py, int w, int h) {
@@ -723,9 +762,18 @@ static void ScheduleAnimTimer(void) {
 static void StartBounce(void) {
     if (!g_visible) return;
     g_bouncing = true;
+    g_landing_bounce = false;
     g_bounce_start_ms = GetTickCount64();
     SetTimer(g_hwnd, TIMER_BOUNCE, 16, NULL);
     RenderCurrentFrame();
+}
+
+static void StartLandingBounce(void) {
+    if (!g_visible) return;
+    g_bouncing = true;
+    g_landing_bounce = true;
+    g_bounce_start_ms = GetTickCount64();
+    SetTimer(g_hwnd, TIMER_BOUNCE, 16, NULL);
 }
 
 static void SetScaleAnchored(float newScale) {
@@ -764,7 +812,7 @@ static void HideTooltip(void) {
     if (!g_tooltip || !g_tooltip_visible) return;
     TTTOOLINFOW ti;
     memset(&ti, 0, sizeof(ti));
-    ti.cbSize = sizeof(ti);
+    ti.cbSize = TTTOOLINFOW_V1_SIZE;
     ti.hwnd = g_hwnd;
     ti.uId = 1;
     SendMessageW(g_tooltip, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti);
@@ -780,7 +828,7 @@ static void UpdateTooltipText(void) {
 
     TTTOOLINFOW ti;
     memset(&ti, 0, sizeof(ti));
-    ti.cbSize = sizeof(ti);
+    ti.cbSize = TTTOOLINFOW_V1_SIZE;
     ti.hwnd = g_hwnd;
     ti.uId = 1;
     ti.lpszText = tipCopy;
@@ -791,15 +839,27 @@ static void ShowTooltipNearPet(void) {
     if (!g_tooltip || !g_visible) return;
     UpdateTooltipText();
 
+    POINT cp;
+    GetCursorPos(&cp);
+    int tx = cp.x + 12;
+    int ty = cp.y - 28;
+
+    RECT rc = { g_win_x, g_win_y, g_win_x + g_buf_w, g_win_y + g_buf_h };
+    HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hMon, &mi)) {
+        if (tx > mi.rcWork.right - 160) tx = cp.x - 160;
+        if (tx < mi.rcWork.left + 4)    tx = mi.rcWork.left + 4;
+        if (ty < mi.rcWork.top + 4)     ty = cp.y + 20;
+        if (ty > mi.rcWork.bottom - 24) ty = mi.rcWork.bottom - 24;
+    }
+
     TTTOOLINFOW ti;
     memset(&ti, 0, sizeof(ti));
-    ti.cbSize = sizeof(ti);
+    ti.cbSize = TTTOOLINFOW_V1_SIZE;
     ti.hwnd = g_hwnd;
     ti.uId = 1;
-
-    int tx = g_win_x + g_anchor_px_x;
-    int ty = g_win_y - 24;
-    if (ty < 8) ty = g_win_y + g_buf_h + 6;
     SendMessageW(g_tooltip, TTM_TRACKPOSITION, 0, MAKELPARAM(tx, ty));
     SendMessageW(g_tooltip, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
     g_tooltip_visible = true;
@@ -840,9 +900,12 @@ static void HideToTray(void) {
     g_visible = false;
     HideTooltip();
     g_bouncing = false;
+    g_landing_bounce = false;
+    g_phys_mode = PHYS_NONE;
     g_tracking_mouse = false;
     KillTimer(g_hwnd, TIMER_ANIM);
     KillTimer(g_hwnd, TIMER_BOUNCE);
+    KillTimer(g_hwnd, TIMER_PHYSICS);
     ShowWindow(g_hwnd, SW_HIDE);
 }
 
@@ -922,9 +985,16 @@ static void RecomputeState(void) {
         KillTimer(g_hwnd, TIMER_STATE_CHECK);
     }
 
-    PetAnimState target = (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT)
-                              ? (PetAnimState)g_preview_state
-                              : autoState;
+    PetAnimState target;
+    if (g_phys_mode == PHYS_PICKED) {
+        target = PET_STATE_PICKED;
+    } else if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_LANDING) {
+        target = PET_STATE_FALLING;
+    } else if (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT) {
+        target = (PetAnimState)g_preview_state;
+    } else {
+        target = autoState;
+    }
 
     char joinedUtf8[256];
     char jsonSources[256];
@@ -1288,11 +1358,13 @@ static void ShowContextMenu(void) {
     AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_TYPING, L"打字");
     AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_HAPPY, L"开心");
     AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_SLEEPING, L"睡觉");
+    AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_PICKED, L"拎起");
+    AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_FALLING, L"下落");
     UINT prevCheck = IDM_PREVIEW_AUTO;
     if (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT) {
         prevCheck = IDM_PREVIEW_IDLE + (UINT)g_preview_state;
     }
-    CheckMenuRadioItem(hPreview, IDM_PREVIEW_AUTO, IDM_PREVIEW_SLEEPING, prevCheck, MF_BYCOMMAND);
+    CheckMenuRadioItem(hPreview, IDM_PREVIEW_AUTO, IDM_PREVIEW_FALLING, prevCheck, MF_BYCOMMAND);
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hPreview, L"状态预览");
 
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
@@ -1334,6 +1406,8 @@ static void ShowContextMenu(void) {
         case IDM_PREVIEW_TYPING:   g_preview_state = PET_STATE_TYPING; RecomputeState(); break;
         case IDM_PREVIEW_HAPPY:    g_preview_state = PET_STATE_HAPPY; RecomputeState(); break;
         case IDM_PREVIEW_SLEEPING: g_preview_state = PET_STATE_SLEEPING; RecomputeState(); break;
+        case IDM_PREVIEW_PICKED:   g_preview_state = PET_STATE_PICKED; RecomputeState(); break;
+        case IDM_PREVIEW_FALLING:  g_preview_state = PET_STATE_FALLING; RecomputeState(); break;
         case IDM_TOGGLE_AUTORUN:   ToggleAutorun(); break;
         case IDM_EXIT:             DestroyWindow(g_hwnd); break;
     }
@@ -1369,10 +1443,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 GetCursorPos(&pt);
                 int dx = pt.x - g_drag_start_cursor.x;
                 int dy = pt.y - g_drag_start_cursor.y;
-                if (!g_dragging && (dx * dx + dy * dy >= 25)) g_dragging = true;
-                if (g_dragging) {
-                    g_win_x = g_drag_start_win_x + dx;
-                    g_win_y = g_drag_start_win_y + dy;
+                if (!g_dragging && (dx * dx + dy * dy >= 25)) {
+                    g_dragging = true;
+                    g_tracking_mouse = false;
+                    g_bouncing = false;
+                    g_landing_bounce = false;
+                    KillTimer(hwnd, TIMER_BOUNCE);
+                    KillTimer(hwnd, TIMER_PHYSICS);
+                    g_phys_mode = PHYS_PICKED;
+                    int sx = 0, sy = 0;
+                    GetScruffOffsetPx(&sx, &sy);
+                    g_win_x = pt.x - sx;
+                    g_win_y = pt.y - sy;
+                    RecomputeState();
+                    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                } else if (g_dragging) {
+                    int sx = 0, sy = 0;
+                    GetScruffOffsetPx(&sx, &sy);
+                    g_win_x = pt.x - sx;
+                    g_win_y = pt.y - sy;
                     SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
@@ -1381,7 +1471,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 tme.cbSize = sizeof(tme);
                 tme.dwFlags = TME_HOVER | TME_LEAVE;
                 tme.hwndTrack = hwnd;
-                tme.dwHoverTime = 350;
+                tme.dwHoverTime = 250;
                 if (TrackMouseEvent(&tme)) g_tracking_mouse = true;
             }
             return 0;
@@ -1392,10 +1482,44 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 ReleaseCapture();
                 if (g_dragging) {
                     g_dragging = false;
-                    ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
-                    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    SaveConfig();
+                    RECT rc = { g_win_x, g_win_y, g_win_x + g_buf_w, g_win_y + g_buf_h };
+                    HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi;
+                    mi.cbSize = sizeof(mi);
+                    int groundY = g_win_y;
+                    if (GetMonitorInfoW(hMon, &mi)) {
+                        const RECT *wa = &mi.rcWork;
+                        if (g_win_x + g_buf_w > wa->right) g_win_x = wa->right - g_buf_w;
+                        if (g_win_x < wa->left)            g_win_x = wa->left;
+                        groundY = wa->bottom - g_buf_h;
+                    }
+                    if (g_gravity_drop && g_win_y < groundY - 4) {
+                        g_phys_mode = PHYS_FALLING;
+                        g_fall_y = (float)g_win_y;
+                        g_fall_vy = 0.0f;
+                        g_fall_ground_y = groundY;
+                        g_fall_last_ms = GetTickCount64();
+                        g_cur_state = PET_STATE_FALLING;
+                        g_frame_idx = 0;
+                        RecomputeState();
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                        SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
+                    } else {
+                        if (g_gravity_drop && g_win_y > groundY) g_win_y = groundY;
+                        else ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
+                        SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        g_phys_mode = PHYS_LANDING;
+                        g_cur_state = PET_STATE_FALLING;
+                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
+                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
+                        StartLandingBounce();
+                        RecomputeState();
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                        SaveConfig();
+                    }
                 } else {
                     StartBounce();
                 }
@@ -1419,9 +1543,68 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == TIMER_ANIM) {
                 KillTimer(hwnd, TIMER_ANIM);
                 if (g_visible) {
-                    g_frame_idx = (uint16_t)((g_frame_idx + 1) % g_pet_frame_counts[g_cur_state]);
-                    RenderCurrentFrame();
-                    ScheduleAnimTimer();
+                    if (g_phys_mode == PHYS_FALLING) {
+                        uint16_t airN = (uint16_t)PET_FALL_AIR_FRAMES;
+                        if (airN > g_pet_frame_counts[PET_STATE_FALLING]) {
+                            airN = g_pet_frame_counts[PET_STATE_FALLING];
+                        }
+                        g_frame_idx = (uint16_t)((g_frame_idx + 1) % airN);
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                    } else if (g_phys_mode == PHYS_LANDING) {
+                        uint16_t next = (uint16_t)(g_frame_idx + 1);
+                        if (next >= g_pet_frame_counts[PET_STATE_FALLING]) {
+                            g_phys_mode = PHYS_NONE;
+                            RecomputeState();
+                            RenderCurrentFrame();
+                            ScheduleAnimTimer();
+                            SaveConfig();
+                        } else {
+                            g_frame_idx = next;
+                            RenderCurrentFrame();
+                            ScheduleAnimTimer();
+                        }
+                    } else {
+                        g_frame_idx = (uint16_t)((g_frame_idx + 1) % g_pet_frame_counts[g_cur_state]);
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                    }
+                }
+            } else if (wParam == TIMER_PHYSICS) {
+                if (g_visible && g_phys_mode == PHYS_FALLING) {
+                    ULONGLONG now = GetTickCount64();
+                    float dt = (float)(now - g_fall_last_ms) * 0.001f;
+                    g_fall_last_ms = now;
+                    if (dt < 0.004f) dt = 0.004f;
+                    if (dt > 0.050f) dt = 0.050f;
+
+                    float dpiScale = (float)g_dpi / 96.0f;
+                    g_fall_vy += 2400.0f * dpiScale * dt;
+                    float maxVy = 1800.0f * dpiScale;
+                    if (g_fall_vy > maxVy) g_fall_vy = maxVy;
+                    g_fall_y += g_fall_vy * dt;
+
+                    if (g_fall_y >= (float)g_fall_ground_y) {
+                        g_win_y = g_fall_ground_y;
+                        KillTimer(hwnd, TIMER_PHYSICS);
+                        SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        g_phys_mode = PHYS_LANDING;
+                        g_cur_state = PET_STATE_FALLING;
+                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
+                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
+                        StartLandingBounce();
+                        RecomputeState();
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                        SaveConfig();
+                    } else {
+                        g_win_y = (int)(g_fall_y + 0.5f);
+                        SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                } else {
+                    KillTimer(hwnd, TIMER_PHYSICS);
                 }
             } else if (wParam == TIMER_BOUNCE) {
                 if (g_visible) RenderCurrentFrame();
@@ -1479,6 +1662,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             KillTimer(hwnd, TIMER_ANIM);
             KillTimer(hwnd, TIMER_BOUNCE);
             KillTimer(hwnd, TIMER_STATE_CHECK);
+            KillTimer(hwnd, TIMER_PHYSICS);
             HideTooltip();
             RemoveTrayIcon();
             SaveConfig();
@@ -1577,12 +1761,13 @@ void RawEntry(void) {
     if (g_tooltip) {
         TTTOOLINFOW ti;
         memset(&ti, 0, sizeof(ti));
-        ti.cbSize = sizeof(ti);
+        ti.cbSize = TTTOOLINFOW_V1_SIZE;
         ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
         ti.hwnd = g_hwnd;
         ti.uId = 1;
         ti.lpszText = L"发呆 · 待命";
         SendMessageW(g_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        SendMessageW(g_tooltip, TTM_SETMAXTIPWIDTH, 0, 320);
     }
 
     g_last_activity_ms = GetTickCount64();

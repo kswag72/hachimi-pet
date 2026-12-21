@@ -33,7 +33,14 @@ STATES = [
     ("typing",   "03_typing",   64),
     ("happy",    "04_happy",    60),
     ("sleeping", "05_sleeping", 34),
+    ("picked",   "06_picked",   36),
+    ("falling",  "07_falling",  40),
 ]
+
+# Stage coords of the pinched scruff tuft in 06_picked.gif (100x104, anchorX=36, art center x=9->36, y=1.5->6)
+SCRUFF_STAGE_X = 64
+SCRUFF_STAGE_Y = (STAGE_H - 104) + 6  # 42
+FALL_AIR_FRAMES = 4
 
 
 def resolve_asset(stem: str) -> Path:
@@ -307,6 +314,9 @@ def main() -> None:
     lines.append(f"#define PET_NATIVE_H         {NATIVE_H}")
     lines.append(f"#define PET_TOTAL_FRAMES     {len(flat_frames)}u")
     lines.append(f"#define PET_COMPRESS_ALGO    {COMPRESS_ALGORITHM_LZMS}u /* COMPRESS_ALGORITHM_LZMS */")
+    lines.append(f"#define PET_SCRUFF_STAGE_X   {SCRUFF_STAGE_X}")
+    lines.append(f"#define PET_SCRUFF_STAGE_Y   {SCRUFF_STAGE_Y}")
+    lines.append(f"#define PET_FALL_AIR_FRAMES  {FALL_AIR_FRAMES}u")
     lines.append(f"#define PET_PALETTES_OFFSET  {pal_off}u")
     lines.append(f"#define PET_FRAMES_OFFSET    {frm_off}u")
     lines.append(f"#define PET_PIXELS_OFFSET    {px_off}u")

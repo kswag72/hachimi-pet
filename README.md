@@ -5,11 +5,13 @@
 Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持 Windows 本地、WSL2 和 SSH 远程 Linux。
 
 <p align="center">
-  <img src="./assets/01_idle.gif" alt="发呆" width="120" />
-  <img src="./assets/02_thinking.gif" alt="思考中" width="120" />
-  <img src="./assets/03_typing.gif" alt="打字中" width="120" />
-  <img src="./assets/04_happy.gif" alt="开心" width="120" />
-  <img src="./assets/05_sleeping.gif" alt="睡觉" width="120" />
+  <img src="./assets/01_idle.gif" alt="发呆" width="110" />
+  <img src="./assets/02_thinking.gif" alt="思考中" width="110" />
+  <img src="./assets/03_typing.gif" alt="打字中" width="110" />
+  <img src="./assets/04_happy.gif" alt="开心" width="110" />
+  <img src="./assets/05_sleeping.gif" alt="睡觉" width="110" />
+  <img src="./assets/06_picked.gif" alt="被拎起" width="110" />
+  <img src="./assets/07_falling.gif" alt="下落缓冲" width="110" />
 </p>
 
 
@@ -33,14 +35,14 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 ## 使用说明
 
 - 左键轻点：播放 0.26 秒压扁回弹动画。
-- 左键拖动：移动位置，松手自动保存到同目录的 `hachimi-deskpet.ini`。
+- 左键拖动（拎起 / 下落）：猫会以后脖颈对齐鼠标指针悬空晃腿（眼睛略微向下看、尾巴耷拉）；松手后受重力自由落体，触底时播放带四肢收缩缓冲弹动的落地动画，并自动保存到同目录的 `hachimi-deskpet.ini`。
 - 鼠标悬停：显示当前状态和活跃来源（例如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）。
 - 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
 - 右键菜单（桌宠或托盘均可打开）：
   - 顶部灰字显示当前状态
   - 显示 / 隐藏、始终置顶、鼠标穿透
   - 缩放倍率
-  - 手动预览 5 种状态 / 恢复自动
+  - 手动预览 7 种状态 / 恢复自动
   - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）
   - 退出
 
@@ -150,13 +152,16 @@ StaleSessionTimeout=180
 │   ├── 02_thinking.gif
 │   ├── 03_typing.gif
 │   ├── 04_happy.gif
-│   └── 05_sleeping.gif
+│   ├── 05_sleeping.gif
+│   ├── 06_picked.gif
+│   └── 07_falling.gif
 ├── src/
 │   ├── hachimi-deskpet.c
 │   ├── hachimi-hook.c
 │   └── hachimi-deskpet.rc
 ├── tools/
-│   └── bake_assets.py
+│   ├── bake_assets.py
+│   └── gen_pickup_gifs.py
 ├── plugin/
 │   ├── plugin.json
 │   ├── hooks.win.json

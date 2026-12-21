@@ -5,11 +5,13 @@
 A lightweight Hachimi pixel cat desktop pet for Windows, written in pure Win32 C. Supports Windows local, WSL2, and SSH remote Linux environments.
 
 <p align="center">
-  <img src="./assets/01_idle.gif" alt="Idle" width="120" />
-  <img src="./assets/02_thinking.gif" alt="Thinking" width="120" />
-  <img src="./assets/03_typing.gif" alt="Typing" width="120" />
-  <img src="./assets/04_happy.gif" alt="Happy" width="120" />
-  <img src="./assets/05_sleeping.gif" alt="Sleeping" width="120" />
+  <img src="./assets/01_idle.gif" alt="Idle" width="110" />
+  <img src="./assets/02_thinking.gif" alt="Thinking" width="110" />
+  <img src="./assets/03_typing.gif" alt="Typing" width="110" />
+  <img src="./assets/04_happy.gif" alt="Happy" width="110" />
+  <img src="./assets/05_sleeping.gif" alt="Sleeping" width="110" />
+  <img src="./assets/06_picked.gif" alt="Picked up" width="110" />
+  <img src="./assets/07_falling.gif" alt="Falling & landing" width="110" />
 </p>
 
 > [!TIP]
@@ -32,14 +34,14 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 ## Usage
 
 - **Left-click**: plays a 0.26s squash-and-stretch bounce animation.
-- **Left-drag**: moves the pet; position is automatically saved to `hachimi-deskpet.ini` in the same directory.
+- **Left-drag (pick up & drop)**: grabs the cat by the scruff aligned to the cursor with dangling swinging legs, downward-looking eyes, and a drooping tail. Releasing drops it under gravity with a cushioned bounce and limb-retraction landing animation, then saves position to `hachimi-deskpet.ini` (disable via `GravityDrop=0`).
 - **Hover**: shows the current state and active sources (e.g. `打字中 · win, wsl:Ubuntu, ssh:thinkbook`).
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
 - **Context menu** (right-click the pet or tray icon):
   - Current state shown in gray text at the top (read-only)
   - Show / Hide, Always on Top, Click-Through
   - Scale multiplier (`0.75×`, `1.0×`, `1.25×`, `1.5×`, `2.0×`, anchored at the feet)
-  - Preview all 5 states / return to auto
+  - Preview all 7 states / return to auto
   - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
   - Exit
 
@@ -149,13 +151,16 @@ StaleSessionTimeout=180
 │   ├── 02_thinking.gif
 │   ├── 03_typing.gif
 │   ├── 04_happy.gif
-│   └── 05_sleeping.gif
+│   ├── 05_sleeping.gif
+│   ├── 06_picked.gif
+│   └── 07_falling.gif
 ├── src/
 │   ├── hachimi-deskpet.c
 │   ├── hachimi-hook.c
 │   └── hachimi-deskpet.rc
 ├── tools/
-│   └── bake_assets.py
+│   ├── bake_assets.py
+│   └── gen_pickup_gifs.py
 ├── plugin/
 │   ├── plugin.json
 │   ├── hooks.win.json
