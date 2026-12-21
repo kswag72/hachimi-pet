@@ -40,8 +40,8 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 - 鼠标悬停：显示圆角状态胶囊（含状态色点、当前状态与活跃来源，例如 `打字中 · wsl:Ubuntu`），默认浅蓝灰底色，支持浅色 / 深色 / 跟随系统切换。
 - 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
 - 右键菜单（桌宠或托盘均可打开，Win11 圆角两级清爽分组）：
-  - 顶部显示当前状态与猫猫数量
-  - 显示 / 隐藏、多猫模式（按活跃会话自动分身，最多 8 只，会话结束自动退场）
+  - 顶部显示当前状态
+  - 显示 / 隐藏
   - 「外观与物理」子菜单：始终置顶、鼠标穿透、重力落回底边、水平翻转、缩放倍率（`0.75×`–`2.0×`）、浅色主题 / 深色主题 / 跟随系统
   - 「状态预览」子菜单：手动预览 7 种状态 / 恢复自动
   - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）、退出
@@ -128,7 +128,6 @@ AlwaysOnTop=1
 ClickThrough=0
 GravityDrop=0
 FlipX=0
-MultiCat=0
 Theme=0
 Port=47832
 IdleToSleepTimeout=300
@@ -142,7 +141,7 @@ LongTaskSec=60
 
 ## 实现简述
 
-- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 62.0 KB）仅静态依赖 6 个系统 DLL（已移除 `COMCTL32.dll`），`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
+- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 56.5 KB）仅静态依赖 6 个系统 DLL（已移除 `COMCTL32.dll`），`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
 - 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`；右键菜单与悬停状态胶囊均为自绘，动态调用 `dwmapi.dll` 启用 Win11 圆角与深浅色主题自适应。
 - 7 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 12.5 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
 

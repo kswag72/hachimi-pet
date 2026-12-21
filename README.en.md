@@ -39,8 +39,8 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 - **Hover**: shows a custom rounded status pill (status dot + state and active source, e.g. `打字中 · wsl:Ubuntu`), defaulting to a cool light blue-gray palette with Light / Dark / Follow System modes.
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
 - **Context menu** (right-click the pet or tray icon; custom Win11 rounded card with 2-level grouping):
-  - Header showing current state and active cat count
-  - Show / Hide, Multi-Cat Mode (spawns one cat per active session, up to 8, auto-despawns when finished)
+  - Header showing current state
+  - Show / Hide
   - **Appearance & Physics** submenu: Always on Top, Click-Through, Gravity Drop to Bottom, Flip Horizontally, Scale (`0.75×`–`2.0×`), Light / Dark / Follow System theme
   - **State Preview** submenu: preview all 7 states / return to auto
   - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), Exit
@@ -124,7 +124,6 @@ AlwaysOnTop=1
 ClickThrough=0
 GravityDrop=0
 FlipX=0
-MultiCat=0
 Theme=0
 Port=47832
 IdleToSleepTimeout=300
@@ -138,7 +137,7 @@ LongTaskSec=60
 
 ## Implementation Notes
 
-- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~62.0 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
+- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~56.5 KB) depends only on 6 Windows system DLLs (`COMCTL32.dll` removed), and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
 - Uses a single 32-bit premultiplied BGRA `CreateDIBSection`, nearest-neighbor scaling, `UpdateLayeredWindow`, and `PER_MONITOR_AWARE_V2` DPI awareness; both the context menu and hover status pill are custom-drawn with dynamic `dwmapi.dll` Win11 rounded corners and theme adaptation.
 - At build time, the 7 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~12.5 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
 
