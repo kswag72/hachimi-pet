@@ -37,15 +37,14 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 - 左键轻点：播放 0.26 秒压扁回弹动画；睡觉状态下连续点击随机次数（3–7 次，间隔 `≤ 1.5 s`）可唤醒并弹一下。
 - 左键拖动（拎起 / 抛掷 / 下落）：猫会平滑滑至以后脖颈对齐鼠标指针悬空晃腿（尖猫耳外翻、眼睛略微向下看、尾巴耷拉），并在落点显示自适应明暗背景的椭圆阴影/微光提示（亮背景用深色淡影，暗背景用浅薰衣草微光）。默认原地垂直拎起（水平偏移 `≤ 30 px` 且未解锁）松手会落回原位；横向拖出超过 `30 px` 解锁后，慢放原地四肢收缩缓冲落位不发生下漂，快速甩出则会带惯性滑行并在屏幕工作区边缘回弹；右键菜单勾选「重力落回底边」可改为抛物线掉到任务栏上方。
 - 摸头（撸猫）与像素粒子：在猫头/上半身来回划动鼠标可短暂触发开心状态并冒出像素爱心；睡觉时会飘起 `z / Z`，进入开心状态会飘爱心，连点唤醒或长任务（默认 `≥ 60 s`，可通过 `LongTaskSec` 调整）结束时会蹦一下并飘出像素星星。
-- 鼠标悬停：显示当前状态和活跃来源（例如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）。
+- 鼠标悬停：显示跟随系统明暗主题的圆角状态胶囊（含状态色点、当前状态与活跃来源，例如 `打字中 · wsl:Ubuntu`）。
 - 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
-- 右键菜单（桌宠或托盘均可打开）：
-  - 顶部灰字显示当前状态
-  - 显示 / 隐藏、始终置顶、鼠标穿透、重力落回底边、水平翻转
-  - 缩放倍率
-  - 手动预览 7 种状态 / 恢复自动
-  - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）
-  - 退出
+- 右键菜单（桌宠或托盘均可打开，Win11 圆角深浅色自适应卡片，两级清爽分组）：
+  - 顶部显示当前状态与猫猫数量
+  - 显示 / 隐藏、多猫模式（按活跃会话自动分身，最多 8 只，会话结束自动退场）
+  - 「外观与物理」子菜单：始终置顶、鼠标穿透、重力落回底边、水平翻转、缩放倍率（`0.75×`–`2.0×`）
+  - 「状态预览」子菜单：手动预览 7 种状态 / 恢复自动
+  - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）、退出
 
 ## 让 Agent 协助部署
 
@@ -129,6 +128,7 @@ AlwaysOnTop=1
 ClickThrough=0
 GravityDrop=0
 FlipX=0
+MultiCat=0
 Port=47832
 IdleToSleepTimeout=300
 StaleSessionTimeout=180
@@ -141,8 +141,8 @@ LongTaskSec=60
 
 ## 实现简述
 
-- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 49.5 KB）仅依赖 7 个系统 DLL，`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
-- 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`。
+- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 61.5 KB）仅静态依赖 6 个系统 DLL（已移除 `COMCTL32.dll`），`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
+- 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`；右键菜单与悬停状态胶囊均为自绘，动态调用 `dwmapi.dll` 启用 Win11 圆角与深浅色主题自适应。
 - 7 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 12.5 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
 
 ## 目录结构

@@ -132,7 +132,7 @@ $PetOut = Join-Path $Root 'hachimi-deskpet.exe'
 $PetObj = Join-Path $BuildDir 'hachimi-deskpet.obj'
 & cl.exe @CommonFlags "/Fo$PetObj" "/Fe$PetOut" (Join-Path $Root 'src\hachimi-deskpet.c') $ResFile `
     /link @LinkFlags `
-    user32.lib gdi32.lib shell32.lib comctl32.lib ws2_32.lib advapi32.lib kernel32.lib
+    user32.lib gdi32.lib shell32.lib ws2_32.lib advapi32.lib kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw "hachimi-deskpet.exe build failed with exit code $LASTEXITCODE" }
 
 # 6. Compile hachimi-hook.exe (zero-CRT /NODEFAULTLIB)
