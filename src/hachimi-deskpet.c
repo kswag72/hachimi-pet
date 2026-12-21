@@ -90,8 +90,9 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_TOGGLE_AUTORUN      1030
 #define IDM_EXIT                1099
 
-static const wchar_t *WND_CLASS_NAME = L"HachimiDeskpetClass";
-static const wchar_t *MUTEX_NAME     = L"Local\\HachimiDeskpetWinSingleInstance";
+static const wchar_t *WND_CLASS_NAME    = L"HachimiDeskpetClass";
+static const wchar_t *SHADOW_CLASS_NAME = L"HachimiShadowClass";
+static const wchar_t *MUTEX_NAME        = L"Local\\HachimiDeskpetWinSingleInstance";
 static const wchar_t *RUN_REG_PATH   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t *RUN_REG_NAME   = L"HachimiDeskpet";
 
@@ -125,6 +126,7 @@ typedef enum PhysMode {
 
 /* Global state */
 static HWND             g_hwnd = NULL;
+static HWND             g_shadow_hwnd = NULL;
 static HWND             g_tooltip = NULL;
 static UINT             g_msgTaskbarCreated = 0;
 static HICON            g_appIcon = NULL;
@@ -162,6 +164,15 @@ static int              g_anchor_px_x = 0;
 static int              g_anchor_px_y = 0;
 static int             *g_x_lut = NULL;
 static int              g_x_lut_cap = 0;
+
+/* Landing-spot shadow surface */
+static HDC              g_sh_dc = NULL;
+static HBITMAP          g_sh_dib = NULL;
+static HGDIOBJ          g_sh_old_bmp = NULL;
+static uint32_t        *g_sh_bits = NULL;
+static int              g_sh_w = 0;
+static int              g_sh_h = 0;
+static bool             g_sh_visible = false;
 
 /* Animation & bounce */
 static PetAnimState     g_cur_state = PET_STATE_IDLE;
@@ -663,6 +674,148 @@ static void ClampToMonitor(int *px, int *py, int w, int h) {
     if (*py < wa->top)        *py = wa->top;
 }
 
+static void FreeShadowSurface(void) {
+    if (g_sh_dc && g_sh_old_bmp) {
+        SelectObject(g_sh_dc, g_sh_old_bmp);
+        g_sh_old_bmp = NULL;
+    }
+    if (g_sh_dib) {
+        DeleteObject(g_sh_dib);
+        g_sh_dib = NULL;
+    }
+    if (g_sh_dc) {
+        DeleteDC(g_sh_dc);
+        g_sh_dc = NULL;
+    }
+    g_sh_bits = NULL;
+    g_sh_w = 0;
+    g_sh_h = 0;
+}
+
+static bool EnsureShadowSurface(void) {
+    float renderScale = g_scale * ((float)g_dpi / 96.0f);
+    int w = (int)(84.0f * renderScale + 0.5f);
+    int h = (int)(16.0f * renderScale + 0.5f);
+    if (w < 24) w = 24;
+    if (h < 6)  h = 6;
+    if (g_sh_dib && g_sh_w == w && g_sh_h == h) return true;
+
+    FreeShadowSurface();
+    HDC screenDC = GetDC(NULL);
+    g_sh_dc = CreateCompatibleDC(screenDC);
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth       = w;
+    bmi.bmiHeader.biHeight      = -h;
+    bmi.bmiHeader.biPlanes      = 1;
+    bmi.bmiHeader.biBitCount    = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    g_sh_dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ReleaseDC(NULL, screenDC);
+    if (!g_sh_dib || !g_sh_dc || !bits) {
+        FreeShadowSurface();
+        return false;
+    }
+    g_sh_old_bmp = SelectObject(g_sh_dc, g_sh_dib);
+    g_sh_bits = (uint32_t *)bits;
+    g_sh_w = w;
+    g_sh_h = h;
+    return true;
+}
+
+static void ComputeLandingTarget(int winX, int winY, int *outX, int *outY) {
+    int tx = winX;
+    int ty = winY;
+    ClampToMonitor(&tx, &ty, g_buf_w, g_buf_h);
+
+    RECT rc = { tx, ty, tx + g_buf_w, ty + g_buf_h };
+    HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hMon, &mi)) {
+        int maxBottomY = mi.rcWork.bottom - g_buf_h;
+        if (g_gravity_drop) {
+            ty = maxBottomY;
+        } else {
+            int shortDrop = (int)(16.0f * (float)g_dpi / 96.0f + 0.5f);
+            ty += shortDrop;
+            if (ty > maxBottomY) ty = maxBottomY;
+        }
+    }
+    *outX = tx;
+    *outY = ty;
+}
+
+static void HideDropShadow(void) {
+    if (!g_shadow_hwnd || !g_sh_visible) return;
+    ShowWindow(g_shadow_hwnd, SW_HIDE);
+    g_sh_visible = false;
+}
+
+static void UpdateDropShadow(void) {
+    if (!g_shadow_hwnd || !g_visible) return;
+    if (!EnsureShadowSurface() || !g_sh_bits) return;
+
+    int targetX = g_win_x, targetY = g_win_y;
+    ComputeLandingTarget(g_win_x, g_win_y, &targetX, &targetY);
+
+    float dpiScale = (float)g_dpi / 96.0f;
+    float dist = (float)(targetY - g_win_y);
+    if (dist < 0.0f) dist = 0.0f;
+    float maxDist = 500.0f * dpiScale;
+    float frac = dist / maxDist;
+    if (frac > 1.0f) frac = 1.0f;
+    float prox = 1.0f - 0.38f * frac;
+
+    float cx = (float)g_sh_w * 0.5f;
+    float cy = (float)g_sh_h * 0.5f;
+    float rx = (float)g_sh_w * 0.44f * (0.72f + 0.28f * prox);
+    float ry = (float)g_sh_h * 0.44f * (0.72f + 0.28f * prox);
+    float invRx2 = 1.0f / (rx * rx);
+    float invRy2 = 1.0f / (ry * ry);
+    float peakAlpha = 46.0f * prox;
+
+    memset(g_sh_bits, 0, (size_t)g_sh_w * (size_t)g_sh_h * sizeof(uint32_t));
+    for (int y = 0; y < g_sh_h; ++y) {
+        float dy = (float)y + 0.5f - cy;
+        float dy2 = dy * dy * invRy2;
+        if (dy2 >= 1.0f) continue;
+        uint32_t *row = g_sh_bits + (size_t)y * (size_t)g_sh_w;
+        for (int x = 0; x < g_sh_w; ++x) {
+            float dx = (float)x + 0.5f - cx;
+            float d2 = dx * dx * invRx2 + dy2;
+            if (d2 < 1.0f) {
+                float f = 1.0f - d2;
+                uint32_t a = (uint32_t)(f * f * peakAlpha);
+                if (a > 0) {
+                    uint32_t r = (38u * a + 127u) / 255u;
+                    uint32_t g = (30u * a + 127u) / 255u;
+                    uint32_t b = (62u * a + 127u) / 255u;
+                    row[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+    }
+
+    int sx = targetX + g_anchor_px_x - g_sh_w / 2;
+    int sy = targetY + g_anchor_px_y - g_sh_h / 2 - 2;
+
+    POINT ptDst = { sx, sy };
+    SIZE  szWnd = { g_sh_w, g_sh_h };
+    POINT ptSrc = { 0, 0 };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+
+    HDC screenDC = GetDC(NULL);
+    UpdateLayeredWindow(g_shadow_hwnd, screenDC, &ptDst, &szWnd, g_sh_dc, &ptSrc, 0, &bf, ULW_ALPHA);
+    ReleaseDC(NULL, screenDC);
+
+    g_sh_visible = true;
+    SetWindowPos(g_shadow_hwnd, g_hwnd, sx, sy, g_sh_w, g_sh_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 static void RenderCurrentFrame(void) {
     if (!g_hwnd || !g_visible || !g_pixel_pool) return;
     if (!EnsureSurface() || !g_dib_bits || !g_x_lut) return;
@@ -804,6 +957,13 @@ static void ApplyWindowExStyles(void) {
     SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, ex);
     SetWindowPos(g_hwnd, g_topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (g_shadow_hwnd) {
+        LONG_PTR sex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        if (g_topmost) sex |= WS_EX_TOPMOST;
+        SetWindowLongPtrW(g_shadow_hwnd, GWL_EXSTYLE, sex);
+        SetWindowPos(g_shadow_hwnd, g_hwnd, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 /* ============================================================================
@@ -901,6 +1061,7 @@ static void HideToTray(void) {
     if (!g_visible) return;
     g_visible = false;
     HideTooltip();
+    HideDropShadow();
     g_bouncing = false;
     g_landing_bounce = false;
     g_phys_mode = PHYS_NONE;
@@ -1487,6 +1648,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     RecomputeState();
                     SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    UpdateDropShadow();
                 } else if (g_dragging) {
                     int sx = 0, sy = 0;
                     GetScruffOffsetPx(&sx, &sy);
@@ -1494,6 +1656,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     g_win_y = pt.y - sy;
                     SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    UpdateDropShadow();
                 }
             } else if (!g_tracking_mouse) {
                 TRACKMOUSEEVENT tme;
@@ -1511,23 +1674,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 ReleaseCapture();
                 if (g_dragging) {
                     g_dragging = false;
-                    ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
-                    RECT rc = { g_win_x, g_win_y, g_win_x + g_buf_w, g_win_y + g_buf_h };
-                    HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
-                    MONITORINFO mi;
-                    mi.cbSize = sizeof(mi);
-                    int targetY = g_win_y;
-                    if (GetMonitorInfoW(hMon, &mi)) {
-                        const RECT *wa = &mi.rcWork;
-                        int maxBottomY = wa->bottom - g_buf_h;
-                        if (g_gravity_drop) {
-                            targetY = maxBottomY;
-                        } else {
-                            int shortDrop = (int)(16.0f * (float)g_dpi / 96.0f + 0.5f);
-                            targetY = g_win_y + shortDrop;
-                            if (targetY > maxBottomY) targetY = maxBottomY;
-                        }
-                    }
+                    int targetX = g_win_x, targetY = g_win_y;
+                    ComputeLandingTarget(g_win_x, g_win_y, &targetX, &targetY);
+                    g_win_x = targetX;
                     if (g_win_y < targetY - 2) {
                         g_phys_mode = PHYS_FALLING;
                         g_fall_y = (float)g_win_y;
@@ -1538,9 +1687,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         g_frame_idx = 0;
                         RecomputeState();
                         RenderCurrentFrame();
+                        UpdateDropShadow();
                         ScheduleAnimTimer();
-                        SetTimer(g_hwnd, TIMER_PHYSICS, 16, NULL);
+                        SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
                     } else {
+                        HideDropShadow();
                         SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                         g_phys_mode = PHYS_LANDING;
@@ -1620,6 +1771,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (g_fall_y >= (float)g_fall_ground_y) {
                         g_win_y = g_fall_ground_y;
                         KillTimer(hwnd, TIMER_PHYSICS);
+                        HideDropShadow();
                         SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                         g_phys_mode = PHYS_LANDING;
@@ -1635,6 +1787,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         g_win_y = (int)(g_fall_y + 0.5f);
                         SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        UpdateDropShadow();
                     }
                 } else {
                     KillTimer(hwnd, TIMER_PHYSICS);
@@ -1697,6 +1850,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             KillTimer(hwnd, TIMER_STATE_CHECK);
             KillTimer(hwnd, TIMER_PHYSICS);
             HideTooltip();
+            HideDropShadow();
             RemoveTrayIcon();
             SaveConfig();
             PostQuitMessage(0);
@@ -1754,6 +1908,14 @@ void RawEntry(void) {
         ExitProcess(1);
     }
 
+    WNDCLASSEXW swc;
+    memset(&swc, 0, sizeof(swc));
+    swc.cbSize        = sizeof(swc);
+    swc.lpfnWndProc   = DefWindowProcW;
+    swc.hInstance     = hInstance;
+    swc.lpszClassName = SHADOW_CLASS_NAME;
+    RegisterClassExW(&swc);
+
     g_dpi = QueryWindowDpi(NULL);
     EnsureSurface();
 
@@ -1785,6 +1947,11 @@ void RawEntry(void) {
         EnsureSurface();
         ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
     }
+
+    DWORD shEx = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    if (g_topmost) shEx |= WS_EX_TOPMOST;
+    g_shadow_hwnd = CreateWindowExW(shEx, SHADOW_CLASS_NAME, NULL, WS_POPUP,
+                                    0, 0, 64, 16, NULL, NULL, hInstance, NULL);
 
     g_tooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                                 TOOLTIPS_CLASSW, NULL,
@@ -1830,6 +1997,11 @@ void RawEntry(void) {
         g_server_thread = NULL;
     }
 
+    if (g_shadow_hwnd) {
+        DestroyWindow(g_shadow_hwnd);
+        g_shadow_hwnd = NULL;
+    }
+    FreeShadowSurface();
     FreeSurface();
     if (g_x_lut) HeapFree(GetProcessHeap(), 0, g_x_lut);
     if (g_asset_blob) HeapFree(GetProcessHeap(), 0, g_asset_blob);
