@@ -1,0 +1,21 @@
+# Build outputs & intermediates
+build/
+*.obj
+*.res
+*.pdb
+*.exe
+*.ilk
+*.exp
+*.lib
+
+# Runtime configuration
+hachimi-deskpet.ini
+
+# Generated/fetched asset artifacts (recreated by build.ps1 / tools/bake_assets.py)
+src/pet_assets.h
+assets/*.webp
+assets/tray.ico
+
+# Python cache
+__pycache__/
+*.py[cod]

@@ -1,0 +1,7 @@
+{
+  "name": "hachimi-deskpet",
+  "displayName": "Hachimi Deskpet",
+  "version": "1.0.0",
+  "description": "Ultra-lightweight native Win32 Hachimi pixel cat desktop pet synced via Antigravity lifecycle hooks (Windows local, WSL2, and SSH remote).",
+  "logo": "assets/logo.png"
+}
