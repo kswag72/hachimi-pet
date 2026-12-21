@@ -12,6 +12,9 @@ A lightweight Hachimi pixel cat desktop pet for Windows, written in pure Win32 C
   <img src="./assets/05_sleeping.gif" alt="Sleeping" width="120" />
 </p>
 
+> [!TIP]
+> ~~While scrolling [videos](https://en.wikipedia.org/wiki/TikTok), I spotted an [extremely](<https://en.wikipedia.org/wiki/Gemini_(language_model)>) [captivating](https://en.wiktionary.org/wiki/captivating) [pet](https://en.wikipedia.org/wiki/Pet) [plugin](https://github.com/Miaoshroom/hachimi-deskpet), only to find it didn't support [windows](https://en.wikipedia.org/wiki/Microsoft_Windows). Driven [furious](https://en.wikipedia.org/wiki/Anger), I angrily wielded [LLMs](https://en.wikipedia.org/wiki/Large_language_model) and, within a single [Planck time](https://en.wikipedia.org/wiki/Planck_time), conjured up this bizarre [big serving](https://en.wikipedia.org/wiki/Feces) through [wishing](https://en.wikipedia.org/wiki/Vibe_coding) before my [balls](https://en.wikipedia.org/wiki/Testicle) exploded.~~
+
 ## States
 
 Driven by Antigravity lifecycle hooks:
