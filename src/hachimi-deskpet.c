@@ -45,6 +45,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define TIMER_BOUNCE            2
 #define TIMER_STATE_CHECK       3
 #define TIMER_PHYSICS           4
+#define TIMER_PARTICLES         5
 
 /* Stage padding in 132x140 logical units so squash/stretch never clips */
 #define STAGE_PAD_LEFT          8
@@ -66,6 +67,10 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define WAKE_CLICKS_MAX         7
 #define WAKE_CLICK_WINDOW_MS    1500
 
+/* Particles & velocity history */
+#define MAX_PARTICLES           10
+#define VEL_HIST_N              4
+
 /* Sessions & IPC limits */
 #define MAX_SESSIONS            64
 #define MAX_SRC_LEN             48
@@ -80,6 +85,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_TOGGLE_TOPMOST      1003
 #define IDM_TOGGLE_CLICKTHROUGH 1004
 #define IDM_TOGGLE_GRAVITY      1005
+#define IDM_TOGGLE_FLIP         1006
 #define IDM_SCALE_075           1010
 #define IDM_SCALE_100           1011
 #define IDM_SCALE_125           1012
@@ -127,8 +133,30 @@ typedef enum PhysMode {
     PHYS_NONE = 0,
     PHYS_PICKED = 1,
     PHYS_FALLING = 2,
-    PHYS_LANDING = 3
+    PHYS_LANDING = 3,
+    PHYS_SLIDING = 4
 } PhysMode;
+
+typedef enum ParticleKind {
+    PT_NONE  = 0,
+    PT_ZZZ_S = 1,
+    PT_ZZZ_L = 2,
+    PT_HEART = 3,
+    PT_STAR  = 4
+} ParticleKind;
+
+typedef struct Particle {
+    ParticleKind kind;
+    float        x, y;
+    float        vx, vy;
+    ULONGLONG    born_ms;
+    DWORD        life_ms;
+} Particle;
+
+typedef struct VelSample {
+    POINT     pt;
+    ULONGLONG t_ms;
+} VelSample;
 
 /* Global state */
 static HWND             g_hwnd = NULL;
@@ -159,6 +187,9 @@ static DWORD            g_idle_to_sleep_sec = 300;
 static DWORD            g_stale_session_sec = 180;
 static DWORD            g_min_state_hold_ms = 650;
 static bool             g_gravity_drop = false;
+static bool             g_flip_x = false;
+static DWORD            g_long_task_sec = 60;
+static ULONGLONG        g_busy_start_ms = 0;
 
 /* DIB surface */
 static HDC              g_mem_dc = NULL;
@@ -207,10 +238,25 @@ static ULONGLONG        g_bounce_start_ms = 0;
 
 /* Pick-up & gravity fall physics */
 static PhysMode         g_phys_mode = PHYS_NONE;
+static float            g_fall_x = 0.0f;
 static float            g_fall_y = 0.0f;
+static float            g_fall_vx = 0.0f;
 static float            g_fall_vy = 0.0f;
 static int              g_fall_ground_y = 0;
 static ULONGLONG        g_fall_last_ms = 0;
+static VelSample        g_vel_hist[VEL_HIST_N];
+static int              g_vel_idx = 0;
+static int              g_vel_cnt = 0;
+
+/* Procedural pixel particles & petting */
+static Particle         g_particles[MAX_PARTICLES];
+static ULONGLONG        g_last_zzz_ms = 0;
+static int              g_pet_last_x = 0;
+static int              g_pet_accum_dx = 0;
+static int              g_pet_dir = 0;
+static int              g_pet_reversals = 0;
+static ULONGLONG        g_pet_last_ms = 0;
+static ULONGLONG        g_pet_cooldown_until_ms = 0;
 
 /* Mouse interaction */
 static bool             g_mouse_down = false;
@@ -233,7 +279,7 @@ static char             g_happy_src[MAX_SRC_LEN];
 
 /* Status snapshot shared with TCP GET /status thread */
 static SRWLOCK          g_status_lock = SRWLOCK_INIT;
-static char             g_status_json[320];
+static char             g_status_json[384];
 static wchar_t          g_status_tip[256];
 static wchar_t          g_menu_summary[256];
 
@@ -527,6 +573,10 @@ static void LoadConfig(void) {
     if (holdMs <= 5000) g_min_state_hold_ms = holdMs;
 
     g_gravity_drop = GetPrivateProfileIntW(L"Settings", L"GravityDrop", 0, g_iniPath) != 0;
+    g_flip_x       = GetPrivateProfileIntW(L"Settings", L"FlipX", 0, g_iniPath) != 0;
+
+    DWORD longSec = (DWORD)GetPrivateProfileIntW(L"Settings", L"LongTaskSec", 60, g_iniPath);
+    if (longSec <= 3600) g_long_task_sec = longSec;
 }
 
 static void SaveConfig(void) {
@@ -540,6 +590,7 @@ static void SaveConfig(void) {
     WritePrivateProfileStringW(L"Settings", L"AlwaysOnTop", g_topmost ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"ClickThrough", g_clickthrough ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"GravityDrop", g_gravity_drop ? L"1" : L"0", g_iniPath);
+    WritePrivateProfileStringW(L"Settings", L"FlipX", g_flip_x ? L"1" : L"0", g_iniPath);
 }
 
 static bool IsAutorunEnabled(void) {
@@ -902,6 +953,12 @@ static void UpdateDropShadow(void) {
 static void UpdatePickedPositionFromCursor(void) {
     POINT pt;
     GetCursorPos(&pt);
+    ULONGLONG now = GetTickCount64();
+    g_vel_hist[g_vel_idx].pt = pt;
+    g_vel_hist[g_vel_idx].t_ms = now;
+    g_vel_idx = (g_vel_idx + 1) % VEL_HIST_N;
+    if (g_vel_cnt < VEL_HIST_N) g_vel_cnt++;
+
     int dxC = pt.x - g_drag_start_cursor.x;
     int dyC = pt.y - g_drag_start_cursor.y;
     g_last_drag_dx = dxC;
@@ -948,6 +1005,185 @@ static void UpdatePickedPositionFromCursor(void) {
     UpdateDropShadow();
 }
 
+static void ComputeReleaseVelocity(float *outVx, float *outVy) {
+    *outVx = 0.0f;
+    *outVy = 0.0f;
+    if (g_vel_cnt < 2) return;
+    int newestIdx = (g_vel_idx + VEL_HIST_N - 1) % VEL_HIST_N;
+    VelSample newest = g_vel_hist[newestIdx];
+    if (GetTickCount64() - newest.t_ms > 100ULL) return;
+
+    VelSample older = newest;
+    bool found = false;
+    for (int i = 1; i < g_vel_cnt; ++i) {
+        int idx = (newestIdx + VEL_HIST_N - i) % VEL_HIST_N;
+        VelSample s = g_vel_hist[idx];
+        ULONGLONG dtMs = newest.t_ms - s.t_ms;
+        if (dtMs <= 95ULL && dtMs >= 12ULL) {
+            older = s;
+            found = true;
+        }
+    }
+    if (!found) return;
+    float dt = (float)(newest.t_ms - older.t_ms) * 0.001f;
+    *outVx = (float)(newest.pt.x - older.pt.x) / dt;
+    *outVy = (float)(newest.pt.y - older.pt.y) / dt;
+}
+
+static void ClearParticles(void) {
+    memset(g_particles, 0, sizeof(g_particles));
+    if (g_hwnd) KillTimer(g_hwnd, TIMER_PARTICLES);
+}
+
+static int CountActiveParticles(ULONGLONG now) {
+    int cnt = 0;
+    for (int i = 0; i < MAX_PARTICLES; ++i) {
+        if (g_particles[i].kind == PT_NONE) continue;
+        if (now >= g_particles[i].born_ms + (ULONGLONG)g_particles[i].life_ms) {
+            g_particles[i].kind = PT_NONE;
+        } else {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+static void SpawnParticle(ParticleKind kind, float x, float y, float vx, float vy, DWORD life_ms) {
+    if (!g_visible || !g_hwnd || kind == PT_NONE) return;
+    ULONGLONG now = GetTickCount64();
+    int slot = -1;
+    int oldest = 0;
+    ULONGLONG oldestBorn = ~0ULL;
+    for (int i = 0; i < MAX_PARTICLES; ++i) {
+        if (g_particles[i].kind == PT_NONE) { slot = i; break; }
+        if (g_particles[i].born_ms < oldestBorn) {
+            oldestBorn = g_particles[i].born_ms;
+            oldest = i;
+        }
+    }
+    if (slot < 0) slot = oldest;
+    g_particles[slot].kind = kind;
+    g_particles[slot].x = x;
+    g_particles[slot].y = y;
+    g_particles[slot].vx = vx;
+    g_particles[slot].vy = vy;
+    g_particles[slot].born_ms = now;
+    g_particles[slot].life_ms = life_ms;
+    SetTimer(g_hwnd, TIMER_PARTICLES, 40, NULL);
+}
+
+static void SpawnParticleBurst(ParticleKind kind, int count) {
+    for (int i = 0; i < count; ++i) {
+        float x = (float)CANVAS_ANCHOR_X + (float)((int)(NextRand32() % 49u) - 24);
+        float y = 44.0f + (float)(NextRand32() % 19u);
+        float vx = (float)((int)(NextRand32() % 37u) - 18);
+        float vy = -(28.0f + (float)(NextRand32() % 21u));
+        DWORD life = 900u + (NextRand32() % 351u);
+        SpawnParticle(kind, x, y, vx, vy, life);
+    }
+}
+
+static void BlendPixelPremul(uint32_t *dst, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+    if (a == 0) return;
+    uint32_t d = *dst;
+    uint32_t da = d >> 24;
+    uint32_t dr = (d >> 16) & 0xFFu;
+    uint32_t dg = (d >> 8) & 0xFFu;
+    uint32_t db = d & 0xFFu;
+    uint32_t inv = 255u - a;
+    uint32_t outA = a + (da * inv + 127u) / 255u;
+    uint32_t outR = (r * a + 127u) / 255u + (dr * inv + 127u) / 255u;
+    uint32_t outG = (g * a + 127u) / 255u + (dg * inv + 127u) / 255u;
+    uint32_t outB = (b * a + 127u) / 255u + (db * inv + 127u) / 255u;
+    if (outA > 255u) outA = 255u;
+    if (outR > outA) outR = outA;
+    if (outG > outA) outG = outA;
+    if (outB > outA) outB = outA;
+    *dst = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+}
+
+static void DrawGlyphBlock(int x0, int y0, int blk, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+    int x1 = x0 + blk;
+    int y1 = y0 + blk;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_buf_w) x1 = g_buf_w;
+    if (y1 > g_buf_h) y1 = g_buf_h;
+    for (int py = y0; py < y1; ++py) {
+        uint32_t *row = g_dib_bits + (size_t)py * (size_t)g_buf_w;
+        for (int px = x0; px < x1; ++px) {
+            BlendPixelPremul(&row[px], r, g, b, a);
+        }
+    }
+}
+
+static void RenderParticles(void) {
+    ULONGLONG now = GetTickCount64();
+    if (CountActiveParticles(now) == 0) return;
+
+    float baseScale = g_scale * ((float)g_dpi / 96.0f);
+    int blk = (int)(baseScale * (float)PET_NATIVE_SCALE + 0.5f);
+    if (blk < 1) blk = 1;
+
+    static const uint8_t mZzzS[4] = { 0x0F, 0x02, 0x04, 0x0F };
+    static const uint8_t mZzzL[5] = { 0x1F, 0x02, 0x04, 0x08, 0x1F };
+    static const uint8_t mHeart[6] = { 0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08 };
+    static const uint8_t mStar[5] = { 0x04, 0x0E, 0x1F, 0x0E, 0x04 };
+
+    for (int i = 0; i < MAX_PARTICLES; ++i) {
+        Particle *pt = &g_particles[i];
+        if (pt->kind == PT_NONE) continue;
+
+        float elapsedSec = (float)(now - pt->born_ms) * 0.001f;
+        float t = (float)(now - pt->born_ms) / (float)pt->life_ms;
+        float alphaF = 1.0f;
+        if (t < 0.15f) alphaF = t / 0.15f;
+        else if (t > 0.65f) alphaF = (1.0f - t) / 0.35f;
+        if (alphaF < 0.0f) alphaF = 0.0f;
+        if (alphaF > 1.0f) alphaF = 1.0f;
+
+        uint32_t aMain = (uint32_t)(alphaF * 245.0f + 0.5f);
+        uint32_t aShad = aMain >> 1;
+        if (aMain == 0) continue;
+
+        const uint8_t *mask = mStar;
+        int gw = 5, gh = 5;
+        uint32_t fr = 255, fg = 214, fb = 72;
+        uint32_t sr = 128, sg = 86, sb = 16;
+
+        if (pt->kind == PT_ZZZ_S) {
+            mask = mZzzS; gw = 4; gh = 4;
+            fr = 172; fg = 156; fb = 250; sr = 58; sg = 46; sb = 112;
+        } else if (pt->kind == PT_ZZZ_L) {
+            mask = mZzzL; gw = 5; gh = 5;
+            fr = 172; fg = 156; fb = 250; sr = 58; sg = 46; sb = 112;
+        } else if (pt->kind == PT_HEART) {
+            mask = mHeart; gw = 7; gh = 6;
+            fr = 255; fg = 110; fb = 148; sr = 112; sg = 30; sb = 56;
+        }
+
+        int ox = (int)((pt->x + pt->vx * elapsedSec) * baseScale + 0.5f) - (gw * blk) / 2;
+        int oy = (int)((pt->y + pt->vy * elapsedSec) * baseScale + 0.5f) - (gh * blk) / 2;
+
+        for (int r = 0; r < gh; ++r) {
+            uint8_t bits = mask[r];
+            for (int c = 0; c < gw; ++c) {
+                if (bits & (1u << (gw - 1 - c))) {
+                    DrawGlyphBlock(ox + (c + 1) * blk, oy + (r + 1) * blk, blk, sr, sg, sb, aShad);
+                }
+            }
+        }
+        for (int r = 0; r < gh; ++r) {
+            uint8_t bits = mask[r];
+            for (int c = 0; c < gw; ++c) {
+                if (bits & (1u << (gw - 1 - c))) {
+                    DrawGlyphBlock(ox + c * blk, oy + r * blk, blk, fr, fg, fb, aMain);
+                }
+            }
+        }
+    }
+}
+
 static void RenderCurrentFrame(void) {
     if (!g_hwnd || !g_visible || !g_pixel_pool) return;
     if (!EnsureSurface() || !g_dib_bits || !g_x_lut) return;
@@ -972,8 +1208,8 @@ static void RenderCurrentFrame(void) {
         const float natAnchorX = (float)(PET_ANCHOR_X / PET_NATIVE_SCALE);
         const float natAnchorY = (float)(PET_ANCHOR_Y / PET_NATIVE_SCALE);
 
-        float fx0 = (float)fr->crop_x - natAnchorX;
-        float fx1 = (float)(fr->crop_x + fr->crop_w) - natAnchorX;
+        float fx0 = g_flip_x ? (natAnchorX - (float)(fr->crop_x + fr->crop_w)) : ((float)fr->crop_x - natAnchorX);
+        float fx1 = g_flip_x ? (natAnchorX - (float)fr->crop_x)                : ((float)(fr->crop_x + fr->crop_w) - natAnchorX);
         float fy0 = (float)fr->crop_y - natAnchorY;
         float fy1 = (float)(fr->crop_y + fr->crop_h) - natAnchorY;
 
@@ -992,7 +1228,8 @@ static void RenderCurrentFrame(void) {
 
         int validX0 = dx1, validX1 = dx0;
         for (int dx = dx0; dx < dx1; ++dx) {
-            float natX = ((float)dx + 0.5f - ax) * invX + natAnchorX;
+            float offX = ((float)dx + 0.5f - ax) * invX;
+            float natX = g_flip_x ? (natAnchorX - offX) : (natAnchorX + offX);
             int rx = (int)(natX >= 0.0f ? natX : -1.0f) - (int)fr->crop_x;
             if (rx >= 0 && rx < (int)fr->crop_w) {
                 g_x_lut[dx] = rx;
@@ -1026,6 +1263,8 @@ static void RenderCurrentFrame(void) {
             }
         }
     }
+
+    RenderParticles();
 
     POINT ptDst = { g_win_x, g_win_y };
     SIZE  szWnd = { g_buf_w, g_buf_h };
@@ -1201,6 +1440,7 @@ static void HideToTray(void) {
     KillTimer(g_hwnd, TIMER_ANIM);
     KillTimer(g_hwnd, TIMER_BOUNCE);
     KillTimer(g_hwnd, TIMER_PHYSICS);
+    ClearParticles();
     ShowWindow(g_hwnd, SW_HIDE);
 }
 
@@ -1256,6 +1496,10 @@ static void RecomputeState(void) {
         AppendUniqueSource(sources, &srcCount, 16, g_sessions[i].src);
     }
 
+    if (activeCount == 0) {
+        g_busy_start_ms = 0;
+    }
+
     PetAnimState autoState = PET_STATE_IDLE;
     if (hasTyping) {
         autoState = PET_STATE_TYPING;
@@ -1278,7 +1522,7 @@ static void RecomputeState(void) {
     if (g_phys_mode == PHYS_PICKED) {
         target = PET_STATE_PICKED;
         isPhys = true;
-    } else if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_LANDING) {
+    } else if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_LANDING || g_phys_mode == PHYS_SLIDING) {
         target = PET_STATE_FALLING;
         isPhys = true;
     } else if (g_preview_state >= 0 && g_preview_state < PET_STATE_COUNT) {
@@ -1349,7 +1593,28 @@ static void RecomputeState(void) {
         wsprintfW(newSummary, L"状态: %s (待命)", label);
     }
 
-    char newJson[320];
+    if (target != g_cur_state) {
+        g_cur_state = target;
+        g_state_entered_ms = now;
+        g_frame_idx = 0;
+        if (target == PET_STATE_SLEEPING) {
+            g_wake_click_count = 0;
+            g_wake_clicks_needed = RollWakeClicks();
+            g_last_zzz_ms = now;
+        } else {
+            g_wake_click_count = 0;
+            g_wake_clicks_needed = 0;
+            if (target == PET_STATE_HAPPY && g_visible && g_phys_mode == PHYS_NONE) {
+                SpawnParticleBurst(PT_HEART, 3);
+            }
+        }
+        if (g_visible) {
+            RenderCurrentFrame();
+            ScheduleAnimTimer();
+        }
+    }
+
+    char newJson[384];
     size_t p = 0;
     p = AppendStrA(newJson, sizeof(newJson), p, "{\"state\":\"");
     p = AppendStrA(newJson, sizeof(newJson), p, StateNameEn(target));
@@ -1359,6 +1624,10 @@ static void RecomputeState(void) {
     p = AppendStrA(newJson, sizeof(newJson), p, jsonSources);
     p = AppendStrA(newJson, sizeof(newJson), p, "],\"visible\":");
     p = AppendStrA(newJson, sizeof(newJson), p, g_visible ? "true" : "false");
+    p = AppendStrA(newJson, sizeof(newJson), p, ",\"flip\":");
+    p = AppendStrA(newJson, sizeof(newJson), p, g_flip_x ? "true" : "false");
+    p = AppendStrA(newJson, sizeof(newJson), p, ",\"particles\":");
+    p = AppendUintA(newJson, sizeof(newJson), p, (unsigned int)CountActiveParticles(now));
     AppendStrA(newJson, sizeof(newJson), p, "}");
 
     AcquireSRWLockExclusive(&g_status_lock);
@@ -1370,23 +1639,6 @@ static void RecomputeState(void) {
     SetWindowTextW(g_hwnd, newTip);
     AddOrUpdateTrayIcon(false);
     if (g_tooltip_visible) UpdateTooltipText();
-
-    if (target != g_cur_state) {
-        g_cur_state = target;
-        g_state_entered_ms = now;
-        g_frame_idx = 0;
-        if (target == PET_STATE_SLEEPING) {
-            g_wake_click_count = 0;
-            g_wake_clicks_needed = RollWakeClicks();
-        } else {
-            g_wake_click_count = 0;
-            g_wake_clicks_needed = 0;
-        }
-        if (g_visible) {
-            RenderCurrentFrame();
-            ScheduleAnimTimer();
-        }
-    }
 }
 
 static int FindOrAllocSession(const char *src, const char *cid, bool create) {
@@ -1414,16 +1666,19 @@ static void HandleHookEvent(const HookEventMsg *msg) {
 
     g_last_activity_ms = now;
 
+    bool longTaskDone = false;
     if (StrEqA(msg->event, "SessionStart")) {
         int idx = FindOrAllocSession(src, cid, false);
         if (idx >= 0) g_sessions[idx].last_seen_ms = now;
     } else if (StrEqA(msg->event, "PreInvocation")) {
+        if (g_busy_start_ms == 0) g_busy_start_ms = now;
         int idx = FindOrAllocSession(src, cid, true);
         if (idx >= 0) {
             g_sessions[idx].kind = SESSION_THINKING;
             g_sessions[idx].last_seen_ms = now;
         }
     } else if (StrEqA(msg->event, "PreToolUse")) {
+        if (g_busy_start_ms == 0) g_busy_start_ms = now;
         int idx = FindOrAllocSession(src, cid, true);
         if (idx >= 0) {
             g_sessions[idx].kind = SESSION_TYPING;
@@ -1432,6 +1687,16 @@ static void HandleHookEvent(const HookEventMsg *msg) {
     } else if (StrEqA(msg->event, "Stop")) {
         int idx = FindOrAllocSession(src, cid, false);
         if (idx >= 0) g_sessions[idx].active = false;
+        bool anyActive = false;
+        for (int i = 0; i < MAX_SESSIONS; ++i) {
+            if (g_sessions[i].active) { anyActive = true; break; }
+        }
+        if (!anyActive && g_busy_start_ms > 0) {
+            if (g_long_task_sec > 0 && (now - g_busy_start_ms) >= (ULONGLONG)g_long_task_sec * 1000ULL) {
+                longTaskDone = true;
+            }
+            g_busy_start_ms = 0;
+        }
         if (StrEqA(msg->reason, "NO_TOOL_CALL")) {
             g_happy_until_ms = now + 6000ULL;
             CopyStrSafeA(g_happy_src, MAX_SRC_LEN, src);
@@ -1439,6 +1704,11 @@ static void HandleHookEvent(const HookEventMsg *msg) {
     }
 
     RecomputeState();
+    if (longTaskDone && g_visible && g_phys_mode == PHYS_NONE) {
+        StartLandingBounce();
+        SpawnParticleBurst(PT_STAR, 4);
+        RenderCurrentFrame();
+    }
 }
 
 /* ============================================================================
@@ -1574,12 +1844,12 @@ static DWORD WINAPI ServerThreadProc(LPVOID param) {
             bool isHttp = StrStartsWithA(buf, "POST ") || StrStartsWithA(buf, "GET ");
 
             if (StrStartsWithA(buf, "GET /status")) {
-                char jcopy[320];
+                char jcopy[384];
                 AcquireSRWLockShared(&g_status_lock);
                 CopyStrSafeA(jcopy, sizeof(jcopy), g_status_json);
                 ReleaseSRWLockShared(&g_status_lock);
 
-                char resp[512];
+                char resp[576];
                 size_t p = 0;
                 p = AppendStrA(resp, sizeof(resp), p,
                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
@@ -1660,6 +1930,7 @@ static void ShowContextMenu(void) {
     AppendMenuW(hMenu, MF_STRING | (g_topmost ? MF_CHECKED : 0), IDM_TOGGLE_TOPMOST, L"始终置顶");
     AppendMenuW(hMenu, MF_STRING | (g_clickthrough ? MF_CHECKED : 0), IDM_TOGGLE_CLICKTHROUGH, L"鼠标穿透");
     AppendMenuW(hMenu, MF_STRING | (g_gravity_drop ? MF_CHECKED : 0), IDM_TOGGLE_GRAVITY, L"重力落回底边");
+    AppendMenuW(hMenu, MF_STRING | (g_flip_x ? MF_CHECKED : 0), IDM_TOGGLE_FLIP, L"水平翻转");
 
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_075, L"0.75×");
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_100, L"1.0×");
@@ -1731,7 +2002,9 @@ static void ShowContextMenu(void) {
                     int groundY = mi.rcWork.bottom - g_buf_h;
                     if (g_win_y < groundY - 4) {
                         g_phys_mode = PHYS_FALLING;
+                        g_fall_x = (float)g_win_x;
                         g_fall_y = (float)g_win_y;
+                        g_fall_vx = 0.0f;
                         g_fall_vy = 0.0f;
                         g_fall_ground_y = groundY;
                         g_fall_last_ms = GetTickCount64();
@@ -1744,6 +2017,12 @@ static void ShowContextMenu(void) {
                     }
                 }
             }
+            break;
+        case IDM_TOGGLE_FLIP:
+            g_flip_x = !g_flip_x;
+            SaveConfig();
+            if (g_visible) RenderCurrentFrame();
+            RecomputeState();
             break;
         case IDM_SCALE_075: SetScaleAnchored(0.75f); break;
         case IDM_SCALE_100: SetScaleAnchored(1.00f); break;
@@ -1790,6 +2069,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_last_drag_dx = 0;
             g_last_drag_dy = 0;
             g_in_place_locked = !g_gravity_drop;
+            g_vel_cnt = 0;
+            g_vel_idx = 0;
+            g_vel_hist[0].pt = g_drag_start_cursor;
+            g_vel_hist[0].t_ms = GetTickCount64();
+            g_vel_idx = 1 % VEL_HIST_N;
+            g_vel_cnt = 1;
             SetCapture(hwnd);
             return 0;
 
@@ -1819,13 +2104,55 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 } else if (g_dragging) {
                     UpdatePickedPositionFromCursor();
                 }
-            } else if (!g_tracking_mouse) {
-                TRACKMOUSEEVENT tme;
-                tme.cbSize = sizeof(tme);
-                tme.dwFlags = TME_HOVER | TME_LEAVE;
-                tme.hwndTrack = hwnd;
-                tme.dwHoverTime = 250;
-                if (TrackMouseEvent(&tme)) g_tracking_mouse = true;
+            } else {
+                if (!g_tracking_mouse) {
+                    TRACKMOUSEEVENT tme;
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_HOVER | TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    tme.dwHoverTime = 250;
+                    if (TrackMouseEvent(&tme)) g_tracking_mouse = true;
+                }
+                if (g_visible && g_phys_mode == PHYS_NONE && g_cur_state != PET_STATE_SLEEPING) {
+                    int lx = (int)(short)LOWORD(lParam);
+                    int ly = (int)(short)HIWORD(lParam);
+                    if (ly <= (g_buf_h * 5) / 6) {
+                        ULONGLONG now = GetTickCount64();
+                        if (g_pet_last_ms == 0 || (now - g_pet_last_ms) > 550ULL) {
+                            g_pet_reversals = 0;
+                            g_pet_dir = 0;
+                            g_pet_accum_dx = 0;
+                            g_pet_last_x = lx;
+                            g_pet_last_ms = now;
+                        } else {
+                            g_pet_accum_dx += (lx - g_pet_last_x);
+                            g_pet_last_x = lx;
+                            g_pet_last_ms = now;
+                            int rubThresh = (int)(10.0f * (float)g_dpi / 96.0f + 0.5f);
+                            if (rubThresh < 6) rubThresh = 6;
+                            if (g_pet_accum_dx >= rubThresh || g_pet_accum_dx <= -rubThresh) {
+                                int dir = (g_pet_accum_dx > 0) ? 1 : -1;
+                                if (g_pet_dir != 0 && dir != g_pet_dir) g_pet_reversals++;
+                                g_pet_dir = dir;
+                                g_pet_accum_dx = 0;
+                            }
+                            if (g_pet_reversals >= 3 && now >= g_pet_cooldown_until_ms) {
+                                g_pet_reversals = 0;
+                                g_pet_dir = 0;
+                                g_pet_accum_dx = 0;
+                                g_pet_cooldown_until_ms = now + 2200ULL;
+                                g_last_activity_ms = now;
+                                if (g_preview_state < 0) {
+                                    if (now >= g_happy_until_ms) g_happy_src[0] = '\0';
+                                    if (g_happy_until_ms < now + 3000ULL) g_happy_until_ms = now + 3000ULL;
+                                }
+                                RecomputeState();
+                                SpawnParticleBurst(PT_HEART, 3);
+                                StartBounce();
+                            }
+                        }
+                    }
+                }
             }
             return 0;
 
@@ -1840,9 +2167,78 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     int targetX = g_win_x, targetY = g_win_y;
                     ComputeLandingTarget(g_win_x, g_win_y, &targetX, &targetY);
                     g_win_x = targetX;
-                    if (g_win_y < targetY - 2) {
+                    float rvx = 0.0f, rvy = 0.0f;
+                    ComputeReleaseVelocity(&rvx, &rvy);
+                    float dpiScale = (float)g_dpi / 96.0f;
+
+                    bool startedSlide = false;
+                    if (!g_gravity_drop && !g_in_place_locked) {
+                        float minFlick = 480.0f * dpiScale;
+                        if (rvx * rvx + rvy * rvy > minFlick * minFlick) {
+                            rvx *= 0.55f;
+                            rvy *= 0.55f;
+                            float maxS = 900.0f * dpiScale;
+                            if (rvx > maxS) rvx = maxS; else if (rvx < -maxS) rvx = -maxS;
+                            if (rvy > maxS) rvy = maxS; else if (rvy < -maxS) rvy = -maxS;
+                            g_phys_mode = PHYS_SLIDING;
+                            g_fall_x = (float)g_win_x;
+                            g_fall_y = (float)g_win_y;
+                            g_fall_vx = rvx;
+                            g_fall_vy = rvy;
+                            g_fall_last_ms = GetTickCount64();
+                            g_cur_state = PET_STATE_FALLING;
+                            g_frame_idx = 0;
+                            HideDropShadow();
+                            RecomputeState();
+                            RenderCurrentFrame();
+                            ScheduleAnimTimer();
+                            SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
+                            startedSlide = true;
+                        }
+                    }
+
+                    if (startedSlide) {
+                        /* handled above */
+                    } else if (g_gravity_drop) {
+                        bool tossed = (rvx > 180.0f * dpiScale || rvx < -180.0f * dpiScale || rvy < -220.0f * dpiScale);
+                        float maxVx = 1200.0f * dpiScale;
+                        if (rvx > maxVx) rvx = maxVx; else if (rvx < -maxVx) rvx = -maxVx;
+                        if (rvy < -850.0f * dpiScale) rvy = -850.0f * dpiScale;
+                        if (rvy > 700.0f * dpiScale) rvy = 700.0f * dpiScale;
+                        if (g_win_y < targetY - 2 || tossed) {
+                            g_phys_mode = PHYS_FALLING;
+                            g_fall_x = (float)g_win_x;
+                            g_fall_y = (float)g_win_y;
+                            g_fall_vx = tossed ? rvx : 0.0f;
+                            g_fall_vy = tossed ? rvy : 0.0f;
+                            g_fall_ground_y = targetY;
+                            g_fall_last_ms = GetTickCount64();
+                            g_cur_state = PET_STATE_FALLING;
+                            g_frame_idx = 0;
+                            RecomputeState();
+                            RenderCurrentFrame();
+                            UpdateDropShadow();
+                            ScheduleAnimTimer();
+                            SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
+                        } else {
+                            HideDropShadow();
+                            SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                            g_phys_mode = PHYS_LANDING;
+                            g_cur_state = PET_STATE_FALLING;
+                            g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
+                            if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
+                            StartLandingBounce();
+                            RecomputeState();
+                            RenderCurrentFrame();
+                            ScheduleAnimTimer();
+                            SaveConfig();
+                        }
+                    } else if (g_win_y < targetY - 2) {
                         g_phys_mode = PHYS_FALLING;
+                        g_fall_x = (float)g_win_x;
                         g_fall_y = (float)g_win_y;
+                        g_fall_vx = 0.0f;
                         g_fall_vy = 0.0f;
                         g_fall_ground_y = targetY;
                         g_fall_last_ms = GetTickCount64();
@@ -1886,6 +2282,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         }
                         RecomputeState();
                         StartLandingBounce();
+                        SpawnParticleBurst(PT_STAR, 3);
                         RenderCurrentFrame();
                     } else {
                         StartBounce();
@@ -1913,7 +2310,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == TIMER_ANIM) {
                 KillTimer(hwnd, TIMER_ANIM);
                 if (g_visible) {
-                    if (g_phys_mode == PHYS_FALLING) {
+                    if (g_phys_mode == PHYS_FALLING || g_phys_mode == PHYS_SLIDING) {
                         uint16_t airN = (uint16_t)PET_FALL_AIR_FRAMES;
                         if (airN > g_pet_frame_counts[PET_STATE_FALLING]) {
                             airN = g_pet_frame_counts[PET_STATE_FALLING];
@@ -1936,6 +2333,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         }
                     } else {
                         g_frame_idx = (uint16_t)((g_frame_idx + 1) % g_pet_frame_counts[g_cur_state]);
+                        if (g_cur_state == PET_STATE_SLEEPING && g_phys_mode == PHYS_NONE) {
+                            ULONGLONG now = GetTickCount64();
+                            if (now - g_last_zzz_ms >= 1500ULL) {
+                                static uint8_t zzzToggle = 0;
+                                ParticleKind zk = (zzzToggle++ & 1u) ? PT_ZZZ_L : PT_ZZZ_S;
+                                float zx = (float)CANVAS_ANCHOR_X + (g_flip_x ? -18.0f : 18.0f);
+                                float zvx = g_flip_x ? -9.0f : 9.0f;
+                                SpawnParticle(zk, zx, 72.0f, zvx, -20.0f, 1650u);
+                                g_last_zzz_ms = now;
+                            }
+                        }
                         RenderCurrentFrame();
                         ScheduleAnimTimer();
                     }
@@ -1951,12 +2359,41 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     if (dt > 0.050f) dt = 0.050f;
 
                     float dpiScale = (float)g_dpi / 96.0f;
+                    float xDamp = 1.0f - 0.8f * dt;
+                    if (xDamp < 0.0f) xDamp = 0.0f;
+                    g_fall_x += g_fall_vx * dt;
+                    g_fall_vx *= xDamp;
                     g_fall_vy += 2400.0f * dpiScale * dt;
                     float maxVy = 1800.0f * dpiScale;
                     if (g_fall_vy > maxVy) g_fall_vy = maxVy;
                     g_fall_y += g_fall_vy * dt;
 
-                    if (g_fall_y >= (float)g_fall_ground_y) {
+                    RECT rcMon = { (int)(g_fall_x + 0.5f), (int)(g_fall_y + 0.5f),
+                                   (int)(g_fall_x + 0.5f) + g_buf_w, (int)(g_fall_y + 0.5f) + g_buf_h };
+                    HMONITOR hMon = MonitorFromRect(&rcMon, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi;
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(hMon, &mi)) {
+                        const RECT *wa = &mi.rcWork;
+                        float maxX = (float)(wa->right - g_buf_w);
+                        if (g_fall_x < (float)wa->left) {
+                            g_fall_x = (float)wa->left;
+                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                        } else if (g_fall_x > maxX) {
+                            g_fall_x = maxX;
+                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                        }
+                        if (g_fall_y < (float)wa->top) {
+                            g_fall_y = (float)wa->top;
+                            if (g_fall_vy < 0.0f) g_fall_vy = -g_fall_vy * 0.45f;
+                        }
+                        if (g_gravity_drop) {
+                            g_fall_ground_y = wa->bottom - g_buf_h;
+                        }
+                    }
+
+                    g_win_x = (int)(g_fall_x + 0.5f);
+                    if (g_fall_y >= (float)g_fall_ground_y && g_fall_vy >= 0.0f) {
                         g_win_y = g_fall_ground_y;
                         KillTimer(hwnd, TIMER_PHYSICS);
                         HideDropShadow();
@@ -1977,8 +2414,75 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                         UpdateDropShadow();
                     }
+                } else if (g_visible && g_phys_mode == PHYS_SLIDING) {
+                    ULONGLONG now = GetTickCount64();
+                    float dt = (float)(now - g_fall_last_ms) * 0.001f;
+                    g_fall_last_ms = now;
+                    if (dt < 0.004f) dt = 0.004f;
+                    if (dt > 0.050f) dt = 0.050f;
+
+                    float dpiScale = (float)g_dpi / 96.0f;
+                    g_fall_x += g_fall_vx * dt;
+                    g_fall_y += g_fall_vy * dt;
+                    float damp = 1.0f - 6.5f * dt;
+                    if (damp < 0.2f) damp = 0.2f;
+                    g_fall_vx *= damp;
+                    g_fall_vy *= damp;
+
+                    RECT rcMon = { (int)(g_fall_x + 0.5f), (int)(g_fall_y + 0.5f),
+                                   (int)(g_fall_x + 0.5f) + g_buf_w, (int)(g_fall_y + 0.5f) + g_buf_h };
+                    HMONITOR hMon = MonitorFromRect(&rcMon, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi;
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(hMon, &mi)) {
+                        const RECT *wa = &mi.rcWork;
+                        float maxX = (float)(wa->right - g_buf_w);
+                        float maxY = (float)(wa->bottom - g_buf_h);
+                        if (g_fall_x < (float)wa->left) {
+                            g_fall_x = (float)wa->left;
+                            if (g_fall_vx < 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                        } else if (g_fall_x > maxX) {
+                            g_fall_x = maxX;
+                            if (g_fall_vx > 0.0f) g_fall_vx = -g_fall_vx * 0.62f;
+                        }
+                        if (g_fall_y < (float)wa->top) {
+                            g_fall_y = (float)wa->top;
+                            if (g_fall_vy < 0.0f) g_fall_vy = -g_fall_vy * 0.62f;
+                        } else if (g_fall_y > maxY) {
+                            g_fall_y = maxY;
+                            if (g_fall_vy > 0.0f) g_fall_vy = -g_fall_vy * 0.62f;
+                        }
+                    }
+
+                    g_win_x = (int)(g_fall_x + 0.5f);
+                    g_win_y = (int)(g_fall_y + 0.5f);
+                    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+                    float stopV = 65.0f * dpiScale;
+                    if (g_fall_vx * g_fall_vx + g_fall_vy * g_fall_vy < stopV * stopV) {
+                        KillTimer(hwnd, TIMER_PHYSICS);
+                        g_phys_mode = PHYS_LANDING;
+                        g_cur_state = PET_STATE_FALLING;
+                        g_frame_idx = (uint16_t)PET_FALL_AIR_FRAMES;
+                        if (g_frame_idx >= g_pet_frame_counts[PET_STATE_FALLING]) g_frame_idx = 0;
+                        StartLandingBounce();
+                        RecomputeState();
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                        SaveConfig();
+                    }
                 } else {
                     KillTimer(hwnd, TIMER_PHYSICS);
+                }
+            } else if (wParam == TIMER_PARTICLES) {
+                if (!g_visible) {
+                    ClearParticles();
+                } else if (CountActiveParticles(GetTickCount64()) == 0) {
+                    KillTimer(hwnd, TIMER_PARTICLES);
+                    RenderCurrentFrame();
+                } else {
+                    RenderCurrentFrame();
                 }
             } else if (wParam == TIMER_BOUNCE) {
                 if (g_visible) RenderCurrentFrame();
@@ -2037,6 +2541,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             KillTimer(hwnd, TIMER_BOUNCE);
             KillTimer(hwnd, TIMER_STATE_CHECK);
             KillTimer(hwnd, TIMER_PHYSICS);
+            ClearParticles();
             HideTooltip();
             HideDropShadow();
             RemoveTrayIcon();
