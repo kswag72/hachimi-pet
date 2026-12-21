@@ -81,6 +81,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_TOGGLE_CLICKTHROUGH 1004
 #define IDM_TOGGLE_GRAVITY      1005
 #define IDM_TOGGLE_FLIP         1006
+#define IDM_SUB_PHYSICS         1007
 #define IDM_SUB_APPEARANCE      1008
 #define IDM_SUB_PREVIEW         1009
 #define IDM_SCALE_075           1010
@@ -1573,9 +1574,6 @@ static void OpenSubmenu(int parentIdx) {
     g_menu_sub.dpi = g_menu_root.dpi; g_menu_sub.dark = g_menu_root.dark;
 
     if (subId == IDM_SUB_APPEARANCE) {
-        AddMenuItem(&g_menu_sub, IDM_TOGGLE_TOPMOST,      L"始终置顶",     MIF_CHECK, g_topmost);
-        AddMenuItem(&g_menu_sub, IDM_TOGGLE_CLICKTHROUGH, L"鼠标穿透",     MIF_CHECK, g_clickthrough);
-        AddMenuItem(&g_menu_sub, IDM_TOGGLE_GRAVITY,      L"重力落回底边", MIF_CHECK, g_gravity_drop);
         AddMenuItem(&g_menu_sub, IDM_TOGGLE_FLIP,         L"水平翻转",     MIF_CHECK, g_flip_x);
         AddMenuItem(&g_menu_sub, 0,                       NULL,            MIF_SEP,   false);
         AddMenuItem(&g_menu_sub, IDM_SCALE_075,           L"缩放 0.75×",   MIF_RADIO, ScaleEq(g_scale, 0.75f));
@@ -1587,6 +1585,10 @@ static void OpenSubmenu(int parentIdx) {
         AddMenuItem(&g_menu_sub, IDM_THEME_LIGHT,         L"浅色主题",     MIF_RADIO, g_theme_mode == THEME_LIGHT);
         AddMenuItem(&g_menu_sub, IDM_THEME_DARK,          L"深色主题",     MIF_RADIO, g_theme_mode == THEME_DARK);
         AddMenuItem(&g_menu_sub, IDM_THEME_AUTO,          L"跟随系统",     MIF_RADIO, g_theme_mode == THEME_AUTO);
+    } else if (subId == IDM_SUB_PHYSICS) {
+        AddMenuItem(&g_menu_sub, IDM_TOGGLE_TOPMOST,      L"始终置顶",     MIF_CHECK, g_topmost);
+        AddMenuItem(&g_menu_sub, IDM_TOGGLE_CLICKTHROUGH, L"鼠标穿透",     MIF_CHECK, g_clickthrough);
+        AddMenuItem(&g_menu_sub, IDM_TOGGLE_GRAVITY,      L"重力落回底边", MIF_CHECK, g_gravity_drop);
     } else if (subId == IDM_SUB_PREVIEW) {
         AddMenuItem(&g_menu_sub, IDM_PREVIEW_AUTO,     L"恢复自动", MIF_RADIO, g_preview_state < 0);
         AddMenuItem(&g_menu_sub, 0,                    NULL,        MIF_SEP,   false);
@@ -1681,7 +1683,8 @@ static void ShowCustomMenu(void) {
     AddMenuItem(&g_menu_root, 0,                  NULL,                                   MIF_SEP,     false);
     AddMenuItem(&g_menu_root, IDM_TOGGLE_VISIBLE, g_visible ? L"隐藏到托盘" : L"显示桌宠", 0,           false);
     AddMenuItem(&g_menu_root, 0,                  NULL,                                   MIF_SEP,     false);
-    AddMenuItem(&g_menu_root, IDM_SUB_APPEARANCE, L"外观与物理",                           MIF_SUBMENU, false);
+    AddMenuItem(&g_menu_root, IDM_SUB_APPEARANCE, L"外观",                                 MIF_SUBMENU, false);
+    AddMenuItem(&g_menu_root, IDM_SUB_PHYSICS,    L"物理与窗口",                           MIF_SUBMENU, false);
     AddMenuItem(&g_menu_root, IDM_SUB_PREVIEW,    L"状态预览",                             MIF_SUBMENU, false);
     AddMenuItem(&g_menu_root, 0,                  NULL,                                   MIF_SEP,     false);
     AddMenuItem(&g_menu_root, IDM_TOGGLE_AUTORUN, L"开机自启",                             MIF_CHECK,   IsAutorunEnabled());

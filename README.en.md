@@ -41,7 +41,8 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 - **Context menu** (right-click the pet or tray icon; custom Win11 rounded card with 2-level grouping):
   - Header showing current state
   - Show / Hide
-  - **Appearance & Physics** submenu: Always on Top, Click-Through, Gravity Drop to Bottom, Flip Horizontally, Scale (`0.75×`–`2.0×`), Light / Dark / Follow System theme
+  - **Appearance** submenu: Flip Horizontally, Scale (`0.75×`–`2.0×`), Light / Dark / Follow System theme
+  - **Physics & Window** submenu: Always on Top, Click-Through, Gravity Drop to Bottom
   - **State Preview** submenu: preview all 7 states / return to auto
   - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), Exit
 
