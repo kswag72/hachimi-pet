@@ -188,6 +188,7 @@ static int              g_last_drag_dx = 0;
 static int              g_last_drag_dy = 0;
 static ULONGLONG        g_grab_start_ms = 0;
 static bool             g_grab_gliding = false;
+static bool             g_in_place_locked = false;
 
 /* Animation & bounce */
 static PetAnimState     g_cur_state = PET_STATE_IDLE;
@@ -755,12 +756,9 @@ static void ComputeLandingTarget(int winX, int winY, int *outX, int *outY) {
             ty = mi.rcWork.bottom - g_buf_h;
         }
     } else if (g_phys_mode == PHYS_PICKED || g_phys_mode == PHYS_FALLING) {
-        int snapX = (int)(48.0f * (float)g_dpi / 96.0f + 0.5f);
-        int downDeadzone = (int)(24.0f * (float)g_dpi / 96.0f + 0.5f);
-        int adx = g_last_drag_dx < 0 ? -g_last_drag_dx : g_last_drag_dx;
-        if (adx <= snapX && g_last_drag_dy <= downDeadzone) {
+        if (g_in_place_locked) {
+            tx = g_grab_orig_x;
             ty = g_grab_orig_y;
-            if (adx <= snapX / 2) tx = g_grab_orig_x;
         }
     }
     *outX = tx;
@@ -882,10 +880,13 @@ static void UpdatePickedPositionFromCursor(void) {
     int targetX = pt.x - sx;
     int targetY = pt.y - sy;
 
-    int snapX = (int)(48.0f * (float)g_dpi / 96.0f + 0.5f);
+    int snapX = (int)(30.0f * (float)g_dpi / 96.0f + 0.5f);
     int downDeadzone = (int)(24.0f * (float)g_dpi / 96.0f + 0.5f);
     int adx = dxC < 0 ? -dxC : dxC;
-    bool keepFloor = (!g_gravity_drop && adx <= snapX && dyC <= downDeadzone);
+    if (g_in_place_locked && (adx > snapX || dyC > downDeadzone)) {
+        g_in_place_locked = false;
+    }
+    bool keepFloor = g_in_place_locked;
     if (keepFloor && targetY > g_grab_orig_y) {
         targetY = g_grab_orig_y;
     }
@@ -1728,6 +1729,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_grab_orig_y = g_win_y;
             g_last_drag_dx = 0;
             g_last_drag_dy = 0;
+            g_in_place_locked = !g_gravity_drop;
             SetCapture(hwnd);
             return 0;
 
