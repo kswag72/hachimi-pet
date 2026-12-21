@@ -56,9 +56,10 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define CANVAS_ANCHOR_X         (PET_ANCHOR_X + STAGE_PAD_LEFT)                  /* 72  */
 #define CANVAS_ANCHOR_Y         (PET_ANCHOR_Y + STAGE_PAD_TOP)                   /* 148 */
 
-/* Bounce animations: click (0.26s) and landing cushion (0.30s) */
+/* Bounce animations: click (0.26s), landing cushion (0.30s), scruff glide (0.11s) */
 #define BOUNCE_DURATION_MS      260
 #define LAND_BOUNCE_DURATION_MS 300
+#define GRAB_GLIDE_DURATION_MS  110
 
 /* Sessions & IPC limits */
 #define MAX_SESSIONS            64
@@ -173,6 +174,18 @@ static uint32_t        *g_sh_bits = NULL;
 static int              g_sh_w = 0;
 static int              g_sh_h = 0;
 static bool             g_sh_visible = false;
+static bool             g_sh_dark_bg = false;
+static ULONGLONG        g_sh_last_sample_ms = 0;
+static int              g_sh_last_sx = -99999;
+static int              g_sh_last_sy = -99999;
+
+/* Pick-up origin & smooth scruff glide */
+static int              g_grab_orig_x = 0;
+static int              g_grab_orig_y = 0;
+static int              g_grab_off_x = 0;
+static int              g_grab_off_y = 0;
+static ULONGLONG        g_grab_start_ms = 0;
+static bool             g_grab_gliding = false;
 
 /* Animation & bounce */
 static PetAnimState     g_cur_state = PET_STATE_IDLE;
@@ -731,18 +744,21 @@ static void ComputeLandingTarget(int winX, int winY, int *outX, int *outY) {
     int ty = winY;
     ClampToMonitor(&tx, &ty, g_buf_w, g_buf_h);
 
-    RECT rc = { tx, ty, tx + g_buf_w, ty + g_buf_h };
-    HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi;
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(hMon, &mi)) {
-        int maxBottomY = mi.rcWork.bottom - g_buf_h;
-        if (g_gravity_drop) {
-            ty = maxBottomY;
-        } else {
-            int shortDrop = (int)(16.0f * (float)g_dpi / 96.0f + 0.5f);
-            ty += shortDrop;
-            if (ty > maxBottomY) ty = maxBottomY;
+    if (g_gravity_drop) {
+        RECT rc = { tx, ty, tx + g_buf_w, ty + g_buf_h };
+        HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            ty = mi.rcWork.bottom - g_buf_h;
+        }
+    } else if (g_phys_mode == PHYS_PICKED || g_phys_mode == PHYS_FALLING) {
+        int snapX = (int)(48.0f * (float)g_dpi / 96.0f + 0.5f);
+        int dx = tx - g_grab_orig_x;
+        if (dx < 0) dx = -dx;
+        if (dx <= snapX && ty < g_grab_orig_y) {
+            ty = g_grab_orig_y;
+            if (dx <= snapX / 2) tx = g_grab_orig_x;
         }
     }
     *outX = tx;
@@ -762,21 +778,59 @@ static void UpdateDropShadow(void) {
     int targetX = g_win_x, targetY = g_win_y;
     ComputeLandingTarget(g_win_x, g_win_y, &targetX, &targetY);
 
+    int sx = targetX + g_anchor_px_x - g_sh_w / 2;
+    int sy = targetY + g_anchor_px_y - g_sh_h / 2 - 2;
+
+    /* Throttled background luminance check for adaptive light/dark contrast */
+    ULONGLONG now = GetTickCount64();
+    int dsx = sx - g_sh_last_sx; if (dsx < 0) dsx = -dsx;
+    int dsy = sy - g_sh_last_sy; if (dsy < 0) dsy = -dsy;
+    if (!g_sh_visible || (now - g_sh_last_sample_ms >= 80) || dsx >= 8 || dsy >= 8) {
+        g_sh_last_sample_ms = now;
+        g_sh_last_sx = sx;
+        g_sh_last_sy = sy;
+        HDC sdc = GetDC(NULL);
+        if (sdc) {
+            int sampleY = sy + g_sh_h / 2;
+            int xs[2] = { sx - 6, sx + g_sh_w + 6 };
+            int sum = 0, cnt = 0;
+            for (int i = 0; i < 2; ++i) {
+                COLORREF c = GetPixel(sdc, xs[i], sampleY);
+                if (c != CLR_INVALID) {
+                    int lum = ((int)GetRValue(c) * 77 + (int)GetGValue(c) * 150 + (int)GetBValue(c) * 29) >> 8;
+                    sum += lum;
+                    cnt++;
+                }
+            }
+            ReleaseDC(NULL, sdc);
+            if (cnt > 0) {
+                int avg = sum / cnt;
+                if (avg < 105)      g_sh_dark_bg = true;
+                else if (avg > 130) g_sh_dark_bg = false;
+            }
+        }
+    }
+
     float dpiScale = (float)g_dpi / 96.0f;
     float dist = (float)(targetY - g_win_y);
     if (dist < 0.0f) dist = 0.0f;
     float maxDist = 500.0f * dpiScale;
     float frac = dist / maxDist;
     if (frac > 1.0f) frac = 1.0f;
-    float prox = 1.0f - 0.38f * frac;
+    float prox = 1.0f - 0.35f * frac;
 
     float cx = (float)g_sh_w * 0.5f;
     float cy = (float)g_sh_h * 0.5f;
-    float rx = (float)g_sh_w * 0.44f * (0.72f + 0.28f * prox);
-    float ry = (float)g_sh_h * 0.44f * (0.72f + 0.28f * prox);
+    float rx = (float)g_sh_w * 0.44f * (0.74f + 0.26f * prox);
+    float ry = (float)g_sh_h * 0.44f * (0.74f + 0.26f * prox);
     float invRx2 = 1.0f / (rx * rx);
     float invRy2 = 1.0f / (ry * ry);
-    float peakAlpha = 46.0f * prox;
+
+    /* Dark bg -> soft pale-lavender glow; Light bg -> soft dark-lavender shadow */
+    uint32_t baseR = g_sh_dark_bg ? 212u : 42u;
+    uint32_t baseG = g_sh_dark_bg ? 198u : 32u;
+    uint32_t baseB = g_sh_dark_bg ? 255u : 74u;
+    float peakAlpha = (g_sh_dark_bg ? 76.0f : 68.0f) * prox;
 
     memset(g_sh_bits, 0, (size_t)g_sh_w * (size_t)g_sh_h * sizeof(uint32_t));
     for (int y = 0; y < g_sh_h; ++y) {
@@ -791,17 +845,14 @@ static void UpdateDropShadow(void) {
                 float f = 1.0f - d2;
                 uint32_t a = (uint32_t)(f * f * peakAlpha);
                 if (a > 0) {
-                    uint32_t r = (38u * a + 127u) / 255u;
-                    uint32_t g = (30u * a + 127u) / 255u;
-                    uint32_t b = (62u * a + 127u) / 255u;
+                    uint32_t r = (baseR * a + 127u) / 255u;
+                    uint32_t g = (baseG * a + 127u) / 255u;
+                    uint32_t b = (baseB * a + 127u) / 255u;
                     row[x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
         }
     }
-
-    int sx = targetX + g_anchor_px_x - g_sh_w / 2;
-    int sy = targetY + g_anchor_px_y - g_sh_h / 2 - 2;
 
     POINT ptDst = { sx, sy };
     SIZE  szWnd = { g_sh_w, g_sh_h };
@@ -814,6 +865,34 @@ static void UpdateDropShadow(void) {
 
     g_sh_visible = true;
     SetWindowPos(g_shadow_hwnd, g_hwnd, sx, sy, g_sh_w, g_sh_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+static void UpdatePickedPositionFromCursor(void) {
+    POINT pt;
+    GetCursorPos(&pt);
+    int sx = 0, sy = 0;
+    GetScruffOffsetPx(&sx, &sy);
+    int targetX = pt.x - sx;
+    int targetY = pt.y - sy;
+
+    float remain = 0.0f;
+    if (g_grab_gliding) {
+        ULONGLONG elapsed = GetTickCount64() - g_grab_start_ms;
+        if (elapsed >= GRAB_GLIDE_DURATION_MS) {
+            g_grab_gliding = false;
+            if (g_hwnd) KillTimer(g_hwnd, TIMER_PHYSICS);
+        } else {
+            float t = (float)elapsed / (float)GRAB_GLIDE_DURATION_MS;
+            float inv = 1.0f - t;
+            remain = inv * inv * inv; /* ease-out cubic */
+        }
+    }
+
+    g_win_x = targetX + (int)((float)g_grab_off_x * remain);
+    g_win_y = targetY + (int)((float)g_grab_off_y * remain);
+    SetWindowPos(g_hwnd, NULL, g_win_x, g_win_y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateDropShadow();
 }
 
 static void RenderCurrentFrame(void) {
@@ -1621,9 +1700,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             HideTooltip();
             g_mouse_down = true;
             g_dragging = false;
+            g_grab_gliding = false;
             GetCursorPos(&g_drag_start_cursor);
             g_drag_start_win_x = g_win_x;
             g_drag_start_win_y = g_win_y;
+            g_grab_orig_x = g_win_x;
+            g_grab_orig_y = g_win_y;
             SetCapture(hwnd);
             return 0;
 
@@ -1643,20 +1725,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     g_phys_mode = PHYS_PICKED;
                     int sx = 0, sy = 0;
                     GetScruffOffsetPx(&sx, &sy);
-                    g_win_x = pt.x - sx;
-                    g_win_y = pt.y - sy;
+                    g_grab_off_x = g_win_x - (pt.x - sx);
+                    g_grab_off_y = g_win_y - (pt.y - sy);
+                    g_grab_start_ms = GetTickCount64();
+                    g_grab_gliding = true;
                     RecomputeState();
-                    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    UpdateDropShadow();
+                    UpdatePickedPositionFromCursor();
+                    SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
                 } else if (g_dragging) {
-                    int sx = 0, sy = 0;
-                    GetScruffOffsetPx(&sx, &sy);
-                    g_win_x = pt.x - sx;
-                    g_win_y = pt.y - sy;
-                    SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
-                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    UpdateDropShadow();
+                    UpdatePickedPositionFromCursor();
                 }
             } else if (!g_tracking_mouse) {
                 TRACKMOUSEEVENT tme;
@@ -1674,6 +1751,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 ReleaseCapture();
                 if (g_dragging) {
                     g_dragging = false;
+                    g_grab_gliding = false;
+                    KillTimer(hwnd, TIMER_PHYSICS);
                     int targetX = g_win_x, targetY = g_win_y;
                     ComputeLandingTarget(g_win_x, g_win_y, &targetX, &targetY);
                     g_win_x = targetX;
@@ -1755,7 +1834,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     }
                 }
             } else if (wParam == TIMER_PHYSICS) {
-                if (g_visible && g_phys_mode == PHYS_FALLING) {
+                if (g_visible && g_phys_mode == PHYS_PICKED && g_grab_gliding) {
+                    UpdatePickedPositionFromCursor();
+                } else if (g_visible && g_phys_mode == PHYS_FALLING) {
                     ULONGLONG now = GetTickCount64();
                     float dt = (float)(now - g_fall_last_ms) * 0.001f;
                     g_fall_last_ms = now;
