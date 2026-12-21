@@ -1,4 +1,4 @@
-# hachimi-deskpet-win
+# hachimi-pet
 
 **中文** | [English](./README.en.md)
 

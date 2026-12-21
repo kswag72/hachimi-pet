@@ -1,4 +1,4 @@
-# hachimi-deskpet-win
+# hachimi-pet
 
 [中文](./README.md) | **English**
 
@@ -45,7 +45,7 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 Open this repository in Antigravity or another terminal-capable coding agent and send:
 
 ```text
-Please follow DEPLOY.md in this repository to deploy and verify hachimi-deskpet-win for me.
+Please follow DEPLOY.md in this repository to deploy and verify hachimi-pet for me.
 ```
 
 ## Deployment

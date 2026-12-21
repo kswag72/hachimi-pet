@@ -1,6 +1,6 @@
 # DEPLOY.md — Agent 部署指引
 
-本文档用于指导 Coding Agent（如 Antigravity）在 Windows 上完成 `hachimi-deskpet-win` 的部署与联调验证。
+本文档用于指导 Coding Agent（如 Antigravity）在 Windows 上完成 `hachimi-pet` 的部署与联调验证。
 
 ## 前置约束
 
