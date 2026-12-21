@@ -1,79 +1,87 @@
-# Hachimi Deskpet (Win32 C)
+# hachimi-deskpet-win
 
-极致轻量化的纯 Win32 C 哈基米像素猫桌面宠物，参考 [Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet) 的核心风格与状态机，去掉额度面板、上下文监控与 `agy` CLI 依赖，并通过 Antigravity 生命周期 Hook 同步 **Windows 本地 + WSL2 + SSH 远程 Linux** 状态。
+Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保留桌宠本体和 Antigravity 状态同步（无额度面板、上下文监控或 `agy` CLI 依赖），支持 Windows 本地、WSL2 和 SSH 远程 Linux。
 
-## 特性概览
+<p align="center">
+  <img src="./assets/01_idle.gif" alt="发呆" width="120" />
+  <img src="./assets/02_thinking.gif" alt="思考中" width="120" />
+  <img src="./assets/03_typing.gif" alt="打字中" width="120" />
+  <img src="./assets/04_happy.gif" alt="开心" width="120" />
+  <img src="./assets/05_sleeping.gif" alt="睡觉" width="120" />
+</p>
 
-- **零 CRT 纯 Win32 C 原生编译（`/NODEFAULTLIB`）**：无 `VCRUNTIME140.dll` / UCRT、无 Electron / Qt / .NET / WebView2 / `gdiplus.dll` / Python 运行时依赖。
-  - `hachimi-deskpet.exe`：**36.5 KB**（`37,376 B`），Private Bytes ≈ 2.7 MB，待机/隐藏 CPU ≈ 0%。
-  - `hachimi-hook.exe`：**5.5 KB**（`5,632 B`），仅依赖 `WS2_32.dll` + `KERNEL32.dll`，`/SUBSYSTEM:WINDOWS`，无黑框闪现，150 ms 超时静默 fail-open。
-- **像素级无损烘焙**：`tools/bake_assets.py` 拉取并校验 5 张动态 WebP（2×2 精确像素网格、二值 Alpha），对齐脚底锚点至 `132×140` 舞台 `(64, 140)`，无损降采样至 `66×70` 调色板索引池，将调色板 + 帧表 + 像素池打包为单个 Windows 原生 **LZMS** 压缩块（`382,656 B → 11,932 B`，压缩率 `3.1%`）编入 `src/pet_assets.h`；启动时动态加载 `cabinet.dll` 单次解压后立即 `FreeLibrary`。
-- **高分屏锐利与零抢焦点**：`PER_MONITOR_AWARE_V2` + 预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，`WM_MOUSEACTIVATE -> MA_NOACTIVATE`。
-- **交互**：
-  - 左键拖动（≥ 5px）：移动并保存位置至 `hachimi-deskpet.ini`
-  - 左键短按：脚底锚点 `0.26s` 5 关键帧 Q 弹压扁回弹动画（仅动画期间启用 60Hz 定时器）
-  - 鼠标悬停：原生 `TOOLTIPS_CLASS` 来源小气泡（如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）
-  - 系统托盘左键：切换显示 / 隐藏（隐藏时 `KillTimer` 彻底零唤醒）
-  - 右键 / 托盘菜单：状态摘要、显隐、始终置顶、鼠标穿透、5 档脚底锚点缩放、5 态预览/恢复自动、开机自启、退出
-  - 注：已按使用体验移除双击隐藏功能，避免连续点击撸猫误触隐藏。
-- **状态机与聚合**：按 `(source, conversationId)` 复合键聚合 `SessionStart` / `PreInvocation` / `PreToolUse` / `Stop`，优先级 `typing > thinking > happy (6s) > idle / sleeping (300s)`，超时会话自动清理（`180s`）。
+## 特点
 
-## 目录结构
+- 体积小：`hachimi-deskpet.exe` 约 36.5 KB，`hachimi-hook.exe` 约 5.5 KB，运行时不依赖外部图片和第三方运行库。
+- 占用低：常驻私有内存约 2–3 MB，待机和隐藏到托盘时 CPU 占用接近 0%。
+- 不抢焦点：无边框透明置顶，透明区域鼠标穿透，不会打断编辑器或终端输入。
+- 多端同步：Windows、WSL2 和 SSH 远程 Linux 的状态可以汇总到同一只桌宠上。
 
-```text
-.
-├── build.ps1                 # 一键拉取素材、烘焙 pet_assets.h、MSVC 编译
-├── src/
-│   ├── hachimi-deskpet.c     # 桌宠本体（Win32 + Winsock2）
-│   ├── hachimi-hook.c        # Windows 静默 Hook 客户端
-│   └── hachimi-deskpet.rc    # 应用与托盘图标资源
-├── tools/
-│   └── bake_assets.py        # 构建期素材烘焙与 LZSS 压缩脚本（Python + Pillow）
-├── plugin/
-│   ├── plugin.json           # Antigravity 插件清单
-│   ├── hooks.win.json        # Windows 端 hooks.json 模板
-│   ├── hooks.linux.json      # Linux/WSL2 端 hooks.json 模板
-│   ├── hachimi-hook.sh       # 零依赖 Linux/WSL2 Hook 转发脚本（LF）
-│   └── assets/logo.png       # 插件卡片图标
-└── scripts/
-    ├── install-local.ps1     # 部署到 Windows 本地与 WSL2 Ubuntu
-    └── deploy-remote.ps1     # 一键部署到 SSH 远程 Linux 主机
-```
+## 状态说明
 
-## 构建与部署
+通过 Antigravity 的生命周期 Hook 驱动状态切换：
 
-### 1. 构建
+| 状态 | 触发条件 |
+| :--- | :--- |
+| 发呆 | 默认待命状态，或刚收到 `SessionStart` |
+| 思考中 | 收到 `PreInvocation` |
+| 打字中 | 收到 `PreToolUse` |
+| 开心 | 收到 `Stop` 且 `terminationReason` 为 `NO_TOOL_CALL`，持续 6 秒 |
+| 睡觉 | 超过 5 分钟无活动自动进入 |
 
-需要 MSVC 2022（BuildTools / VS）与 Windows SDK `10.0.22621.0`，以及装有 Pillow 的 Python（默认 `C:\Python313\python.exe`）。
+多个会话同时运行时按 `打字 > 思考 > 开心 > 发呆 / 睡觉` 的优先级显示。会话超过 3 分钟无更新会自动清理，避免 SSH 断网后状态卡住。
+
+## 使用说明
+
+- 左键轻点：播放 0.26 秒压扁回弹动画。
+- 左键拖动：移动位置，松手自动保存到同目录的 `hachimi-deskpet.ini`。
+- 鼠标悬停：显示当前状态和活跃来源（例如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）。
+- 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
+- 右键菜单（桌宠或托盘均可打开）：
+  - 顶部灰字显示当前状态和活跃会话数/来源（只读）
+  - 显示 / 隐藏、始终置顶、鼠标穿透
+  - 缩放倍率（`0.75×`、`1.0×`、`1.25×`、`1.5×`、`2.0×`，以脚底为锚点缩放）
+  - 手动预览 5 种状态 / 恢复自动
+  - 开机自启（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）
+  - 退出
+
+## 快速部署
+
+环境要求：
+- MSVC 2022（BuildTools 或 Visual Studio）+ Windows SDK `10.0.22621.0`
+- Python 3 + Pillow（仅构建期读取 `assets/*.gif` 生成 `src/pet_assets.h`，运行期不需要）
+
+仓库已自带 5 张透明动态 GIF 素材，克隆后可以直接离线构建、安装本地插件并启动：
 
 ```powershell
+.\build.ps1 -Install -Run
+```
+
+也可以分步执行：
+
+```powershell
+# 1. 编译（仅改 C 代码时可加 -SkipBake）
 .\build.ps1
-# 已烘焙过 pet_assets.h 时可跳过素材处理：
-.\build.ps1 -SkipBake
-```
 
-### 2. 部署本地（Windows + WSL2 Ubuntu）
-
-```powershell
+# 2. 安装本地 Antigravity 插件（Windows + WSL2 Ubuntu）
+#    可选参数：-WslDistro <发行版名> / -SkipWsl
 .\scripts\install-local.ps1
-# 指定 WSL 发行版或跳过 WSL：
-.\scripts\install-local.ps1 -WslDistro Ubuntu
-.\scripts\install-local.ps1 -SkipWsl
+
+# 3. 运行桌宠
+.\hachimi-deskpet.exe
 ```
 
-插件会安装到：
+插件安装位置：
 - Windows：`%USERPROFILE%\.gemini\config\plugins\hachimi-deskpet\`
-- WSL2：`~/.gemini/config/plugins/hachimi-deskpet/`（依赖 `.wslconfig` 的 `networkingMode=mirrored` 直连 `127.0.0.1:47832`）
+- WSL2：`~/.gemini/config/plugins/hachimi-deskpet/`（直连宿主机 `127.0.0.1:47832` 需要在 `.wslconfig` 中开启 `networkingMode=mirrored`）
 
-### 3. 部署 SSH 远程 Linux 主机
+### 部署到 SSH 远程 Linux
 
 ```powershell
 .\scripts\deploy-remote.ps1 <ssh-host>
-# 如需同时向 ~/.ssh/config 写入 RemoteForward 配置，可显式加上：
-.\scripts\deploy-remote.ps1 <ssh-host> -ConfigureSshConfig
 ```
 
-对应的 `~/.ssh/config` 转发配置：
+然后在本地 `~/.ssh/config` 对应的 `Host` 下加入反向转发（也可在命令后加 `-ConfigureSshConfig` 自动写入）：
 
 ```sshconfig
 Host <ssh-host>
@@ -81,9 +89,11 @@ Host <ssh-host>
     ExitOnForwardFailure no
 ```
 
-## 运行与配置（`hachimi-deskpet.ini`）
+重新连接 SSH 后生效。各端 Hook 连接与发送超时均限制在 150 ms 内，失败时静默输出 `{}` 并以 `0` 退出，不会阻塞 Antigravity。
 
-在 `hachimi-deskpet.exe` 同目录下自动读写 `hachimi-deskpet.ini`：
+## 配置
+
+桌宠同目录下的 `hachimi-deskpet.ini` 支持以下配置：
 
 ```ini
 [Settings]
@@ -97,11 +107,44 @@ IdleToSleepTimeout=300
 StaleSessionTimeout=180
 ```
 
-- 环境变量 `HACHIMI_PORT` 可覆盖监听端口；Hook 客户端还支持 `HACHIMI_HOST`、`HACHIMI_PORT`、`HACHIMI_SRC`。
-- 内置 `GET http://127.0.0.1:47832/status` 接口用于查看当前状态、会话数、来源与可见性。
-- 实际运行部署目录：`C:\Users\Administrator\hachimi-deskpet-win`（已配置 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\HachimiDeskpet` 开机自启）。
+- 可通过环境变量 `HACHIMI_PORT` 覆盖桌宠监听端口；Hook 客户端支持 `HACHIMI_HOST`、`HACHIMI_PORT`、`HACHIMI_SRC`。
+- 监听端口同时提供 `GET http://127.0.0.1:47832/status`，返回当前状态 JSON，方便排查连接问题。
 
-## 素材与参考致谢
+## 实现简述
 
-- 核心设计与状态机参考：[Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet)
-- 透明动态 WebP 素材来源：[Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats)（`01_idle.webp` ~ `05_sleeping.webp`；本仓库通过 `.gitignore` 排除原始动画文件，构建时由 `build.ps1` 按需拉取，版权归原作者所有）
+- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠仅依赖 7 个系统 DLL，`hachimi-hook.exe` 仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
+- 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`。
+- 5 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 11.9 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
+
+## 目录结构
+
+```text
+.
+├── build.ps1
+├── assets/
+│   ├── 01_idle.gif
+│   ├── 02_thinking.gif
+│   ├── 03_typing.gif
+│   ├── 04_happy.gif
+│   └── 05_sleeping.gif
+├── src/
+│   ├── hachimi-deskpet.c
+│   ├── hachimi-hook.c
+│   └── hachimi-deskpet.rc
+├── tools/
+│   └── bake_assets.py
+├── plugin/
+│   ├── plugin.json
+│   ├── hooks.win.json
+│   ├── hooks.linux.json
+│   ├── hachimi-hook.sh
+│   └── assets/logo.png
+└── scripts/
+    ├── install-local.ps1
+    └── deploy-remote.ps1
+```
+
+## 来源与致谢
+
+- 状态机、交互逻辑与脚底锚点对齐规则参考：[Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet)
+- `assets/` 中的 5 张像素猫动态 GIF 由 [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) 的 WebP 素材转换而来，版权归原作者所有，仅作个人学习与非商业用途。

@@ -11,7 +11,7 @@ build/
 # Runtime configuration
 hachimi-deskpet.ini
 
-# Generated/fetched asset artifacts (recreated by build.ps1 / tools/bake_assets.py)
+# Generated/intermediate asset artifacts (assets/*.gif is tracked in Git)
 src/pet_assets.h
 assets/*.webp
 assets/tray.ico

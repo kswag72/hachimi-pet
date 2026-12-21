@@ -1,12 +1,15 @@
 <#
 .SYNOPSIS
-    One-click build script for Hachimi Deskpet (pure Win32 C).
-    1. Downloads missing WebP assets from Miaoshroom/hachimi-cats
-    2. Runs tools\bake_assets.py to generate src\pet_assets.h, assets\tray.ico, plugin\assets\logo.png
-    3. Compiles hachimi-deskpet.exe and hachimi-hook.exe with MSVC 2022 + Windows SDK 10.0.22621.0
+    Offline build script for hachimi-deskpet-win (zero-CRT pure Win32 C).
+    1. Runs tools\bake_assets.py on bundled assets\*.gif -> src\pet_assets.h, assets\tray.ico, plugin\assets\logo.png
+    2. Compiles hachimi-deskpet.exe and hachimi-hook.exe with MSVC 2022 + Windows SDK 10.0.22621.0
+    3. Optionally installs local Antigravity plugins (-Install) and launches the deskpet (-Run)
 #>
 param(
-    [switch]$SkipBake
+    [switch]$SkipBake,
+    [switch]$Install,
+    [switch]$SkipWsl,
+    [switch]$Run
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,17 +18,17 @@ Set-Location $Root
 
 $AssetsDir = Join-Path $Root 'assets'
 $BuildDir  = Join-Path $Root 'build'
-New-Item -ItemType Directory -Force -Path $AssetsDir | Out-Null
-New-Item -ItemType Directory -Force -Path $BuildDir  | Out-Null
+New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
-# 1. Fetch missing WebP assets directly from raw.githubusercontent.com
-$RawBase = 'https://raw.githubusercontent.com/Miaoshroom/hachimi-cats/main'
-$Webps = @('01_idle.webp', '02_thinking.webp', '03_typing.webp', '04_happy.webp', '05_sleeping.webp')
-foreach ($f in $Webps) {
-    $dest = Join-Path $AssetsDir $f
-    if (-not (Test-Path $dest) -or (Get-Item $dest).Length -eq 0) {
-        Write-Host "[fetch] $f"
-        Invoke-WebRequest -Uri "$RawBase/$f" -OutFile $dest -UseBasicParsing -Headers @{ 'User-Agent' = 'hachimi-deskpet-build' }
+# 1. Verify bundled sprite assets exist locally (GIF preferred, WebP fallback)
+$Stems = @('01_idle', '02_thinking', '03_typing', '04_happy', '05_sleeping')
+if (-not $SkipBake) {
+    foreach ($s in $Stems) {
+        $gif  = Join-Path $AssetsDir "$s.gif"
+        $webp = Join-Path $AssetsDir "$s.webp"
+        if (-not (Test-Path $gif) -and -not (Test-Path $webp)) {
+            throw "Missing local sprite asset '$s.gif' (or '$s.webp') in $AssetsDir"
+        }
     }
 }
 
@@ -39,9 +42,9 @@ if (-not $SkipBake) {
 }
 
 # 3. Setup MSVC 2022 x64 + Windows SDK 10.0.22621.0 environment
-$VsRoot  = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
-$SdkRoot = 'C:\Program Files (x86)\Windows Kits\10'
-$SdkVer  = '10.0.22621.0'
+$VsRoot   = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
+$SdkRoot  = 'C:\Program Files (x86)\Windows Kits\10'
+$SdkVer   = '10.0.22621.0'
 $VsDevCmd = Join-Path $VsRoot 'Common7\Tools\VsDevCmd.bat'
 $VcVars64 = Join-Path $VsRoot 'VC\Auxiliary\Build\vcvars64.bat'
 
@@ -55,11 +58,11 @@ if ((Test-Path $VsDevCmd) -and (Test-Path $VcVars64)) {
     }
 } else {
     Write-Host "[msvc] VsDevCmd.bat not present; configuring MSVC + SDK $SdkVer directly"
-    $verFile = Join-Path $VsRoot 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
-    $msvcVer = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '14.40.33807' }
+    $verFile  = Join-Path $VsRoot 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+    $msvcVer  = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '14.40.33807' }
     $MsvcRoot = Join-Path $VsRoot "VC\Tools\MSVC\$msvcVer"
-    $clBin  = Join-Path $MsvcRoot 'bin\Hostx64\x64'
-    $sdkBin = Join-Path $SdkRoot "bin\$SdkVer\x64"
+    $clBin    = Join-Path $MsvcRoot 'bin\Hostx64\x64'
+    $sdkBin   = Join-Path $SdkRoot "bin\$SdkVer\x64"
     $env:PATH    = "$clBin;$sdkBin;$env:PATH"
     $env:INCLUDE = @(
         (Join-Path $MsvcRoot 'include'),
@@ -107,4 +110,20 @@ Write-Host "=== BUILD SUCCEEDED ==="
 foreach ($exe in @($PetOut, $HookOut)) {
     $sz = (Get-Item $exe).Length
     Write-Host ("  {0,-24} {1,8:N0} bytes ({2:F1} KB)" -f (Split-Path $exe -Leaf), $sz, ($sz / 1024.0))
+}
+
+# 7. Optional local plugin install
+if ($Install) {
+    $installScript = Join-Path $Root 'scripts\install-local.ps1'
+    if ($SkipWsl) {
+        & $installScript -SkipWsl
+    } else {
+        & $installScript
+    }
+}
+
+# 8. Optional launch
+if ($Run) {
+    Write-Host "[run] starting $PetOut"
+    Start-Process -FilePath $PetOut -WorkingDirectory $Root | Out-Null
 }

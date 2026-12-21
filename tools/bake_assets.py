@@ -9,7 +9,6 @@ Also generates assets/tray.ico (16x16 + 32x32) and plugin/assets/logo.png (128x1
 
 import ctypes
 import struct
-import urllib.request
 from pathlib import Path
 from PIL import Image, ImageSequence
 
@@ -17,8 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "assets"
 SRC_DIR = ROOT / "src"
 PLUGIN_ASSETS_DIR = ROOT / "plugin" / "assets"
-
-RAW_BASE = "https://raw.githubusercontent.com/Miaoshroom/hachimi-cats/main"
 
 STAGE_W = 132
 STAGE_H = 140
@@ -31,24 +28,20 @@ NATIVE_H = STAGE_H // NATIVE_SCALE   # 70
 COMPRESS_ALGORITHM_LZMS = 5
 
 STATES = [
-    ("idle",     "01_idle.webp",     36),
-    ("thinking", "02_thinking.webp", 44),
-    ("typing",   "03_typing.webp",   64),
-    ("happy",    "04_happy.webp",    60),
-    ("sleeping", "05_sleeping.webp", 34),
+    ("idle",     "01_idle",     36),
+    ("thinking", "02_thinking", 44),
+    ("typing",   "03_typing",   64),
+    ("happy",    "04_happy",    60),
+    ("sleeping", "05_sleeping", 34),
 ]
 
 
-def ensure_assets() -> None:
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    for _name, fname, _ax in STATES:
-        path = ASSETS_DIR / fname
-        if not path.exists() or path.stat().st_size == 0:
-            url = f"{RAW_BASE}/{fname}"
-            print(f"[download] {url} -> {path}")
-            req = urllib.request.Request(url, headers={"User-Agent": "hachimi-deskpet-builder"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                path.write_bytes(resp.read())
+def resolve_asset(stem: str) -> Path:
+    for ext in (".gif", ".webp"):
+        p = ASSETS_DIR / f"{stem}{ext}"
+        if p.exists() and p.stat().st_size > 0:
+            return p
+    raise FileNotFoundError(f"Missing local sprite asset for '{stem}' (.gif or .webp) in {ASSETS_DIR}")
 
 
 def is_exact_2x2(rgba: Image.Image) -> bool:
@@ -198,7 +191,6 @@ def write_icons(idle_frame0_half: Image.Image) -> None:
 
 
 def main() -> None:
-    ensure_assets()
     SRC_DIR.mkdir(parents=True, exist_ok=True)
 
     palettes: list[list[int]] = []
@@ -211,8 +203,9 @@ def main() -> None:
 
     dedup_hits = 0
 
-    for state_idx, (name, fname, anchor_x) in enumerate(STATES):
-        path = ASSETS_DIR / fname
+    for state_idx, (name, stem, anchor_x) in enumerate(STATES):
+        path = resolve_asset(stem)
+        fname = path.name
         im = Image.open(path)
         orig_w, orig_h = im.size
         if (anchor_x & 1) or (orig_h & 1):
