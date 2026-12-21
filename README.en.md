@@ -34,12 +34,12 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 ## Usage
 
 - **Left-click**: plays a 0.26s squash-and-stretch bounce animation.
-- **Left-drag (pick up & drop)**: grabs the cat by the scruff aligned to the cursor with dangling swinging legs, downward-looking eyes, and a drooping tail. Releasing drops it under gravity with a cushioned bounce and limb-retraction landing animation, then saves position to `hachimi-deskpet.ini` (disable via `GravityDrop=0`).
+- **Left-drag (pick up & drop)**: grabs the cat by the scruff aligned to the cursor with outward triangular cat ears, dangling swinging legs, downward-looking eyes, and a drooping tail. By default, releasing drops it in place with a short cushioned bounce and limb-retraction landing animation, then saves position to `hachimi-deskpet.ini`. Enable **Gravity Drop to Bottom** in the context menu (`GravityDrop=1`) to make it fall all the way down to the taskbar edge.
 - **Hover**: shows the current state and active sources (e.g. `打字中 · win, wsl:Ubuntu, ssh:thinkbook`).
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
 - **Context menu** (right-click the pet or tray icon):
   - Current state shown in gray text at the top (read-only)
-  - Show / Hide, Always on Top, Click-Through
+  - Show / Hide, Always on Top, Click-Through, Gravity Drop to Bottom
   - Scale multiplier (`0.75×`, `1.0×`, `1.25×`, `1.5×`, `2.0×`, anchored at the feet)
   - Preview all 7 states / return to auto
   - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
@@ -122,6 +122,7 @@ Y=1220
 Scale=1.00
 AlwaysOnTop=1
 ClickThrough=0
+GravityDrop=0
 Port=47832
 IdleToSleepTimeout=300
 StaleSessionTimeout=180

@@ -87,10 +87,11 @@ def grid_to_pframe(g: list[list[int]], art_scale: int = 4) -> Image.Image:
 
 def build_picked_frames() -> tuple[list[Image.Image], list[int]]:
     """
-    25 x 26 art px -> 100 x 104 orig px, anchorX = 36 (cat body center = x 9).
-    Pinched scruff tuft sits at art (x=8..10, y=0..1) -> center (9 art px = 36 orig px, y=1.5 art px = 6 orig px).
+    27 x 27 art px -> 108 x 108 orig px, anchorX = 42 (exact center of body at art x=10).
+    Sharp pointed scruff peak at art (x=10, y=0..1) -> orig (42, 4).
+    Triangular cat ears splayed outward on left/right corners.
     """
-    aw, ah = 25, 26
+    aw, ah = 27, 27
     leg_swings = [0, 1, 2, 1, 0, -1, -2, -1]
     tail_sways = [0, 1, 1, 0, 0, -1, -1, 0]
     frames: list[Image.Image] = []
@@ -101,22 +102,21 @@ def build_picked_frames() -> tuple[list[Image.Image], list[int]]:
         sw = leg_swings[i]
         ts = tail_sways[i]
 
-        # Back legs (slightly darker, swinging slightly out of phase for cute motion)
+        # Back legs (slightly darker, swinging slightly out of phase)
         back_sw = leg_swings[(i + 1) % 8]
-        draw_leg(g, 4, 16, 4, back_sw, is_back=True)
-        draw_leg(g, 12, 16, 4, back_sw, is_back=True)
+        draw_leg(g, 6, 17, 4, back_sw, is_back=True)
+        draw_leg(g, 13, 17, 4, back_sw, is_back=True)
 
         # Front legs
-        draw_leg(g, 2, 16, 4, sw, is_back=False)
-        draw_leg(g, 14, 16, 4, sw, is_back=False)
+        draw_leg(g, 3, 17, 4, sw, is_back=False)
+        draw_leg(g, 16, 17, 4, sw, is_back=False)
 
-        # Drooping tail from right hip (x=17, y=13) hanging down to y=21
-        put(g, 17, 13, 3)
-        put(g, 18, 13, 3)
+        # Drooping tail from right hip (x=19, y=14) hanging down to y=22
+        put(g, 19, 14, 3)
+        put(g, 20, 14, 3)
         for step in range(8):
-            ty = 14 + step
-            # gentle curve outward + sway near tip
-            tx = 18 + (1 if step >= 1 else 0) + int(round(ts * (step / 7.0)))
+            ty = 15 + step
+            tx = 20 + (1 if step >= 1 else 0) + int(round(ts * (step / 7.0)))
             if step <= 1:
                 col = 3
             elif step <= 5:
@@ -126,34 +126,38 @@ def build_picked_frames() -> tuple[list[Image.Image], list[int]]:
             put(g, tx, ty, col)
             put(g, tx + 1, ty, col)
 
-        # Slightly narrowed & elongated dangling body (x=1..16, y=3..15)
-        fill(g, 1, 4, 16, 12, 1)
-        fill(g, 2, 3, 14, 1, 1)
+        # Body (17 art px wide, x=2..18, centered at x=10, y=5..16)
+        fill(g, 2, 5, 17, 12, 1)
+        fill(g, 2, 16, 17, 1, 2)  # belly shadow
+        put(g, 2, 15, 2)
+        put(g, 18, 15, 2)
 
-        # Subtle top pinch slope under the scruff
-        put(g, 1, 3, 0)
-        put(g, 16, 3, 0)
-        fill(g, 1, 15, 16, 1, 2) # belly shadow
-        # Slight side shading
-        put(g, 1, 14, 2)
-        put(g, 16, 14, 2)
+        # Sharp triangular cat ears splayed outward (↖ and ↗)
+        # Left ear
+        put(g, 0, 2, 1)
+        fill(g, 0, 3, 3, 1, 1)
+        fill(g, 1, 4, 4, 1, 1)
+        put(g, 2, 4, 2)  # subtle inner-ear shadow fold
+        # Right ear (mirror across x=10)
+        put(g, 20, 2, 1)
+        fill(g, 18, 3, 3, 1, 1)
+        fill(g, 16, 4, 4, 1, 1)
+        put(g, 18, 4, 2)
 
-        # Slightly drooping outward ears
-        fill(g, 0, 3, 2, 2, 1)
-        fill(g, 1, 2, 2, 2, 1)
-        fill(g, 16, 3, 2, 2, 1)
-        fill(g, 15, 2, 2, 2, 1)
+        # Sharp pointed scruff pinch dead center at x=10
+        put(g, 10, 0, 1)
+        put(g, 10, 1, 4)          # pinched tip highlight
+        fill(g, 9, 2, 3, 1, 1)
+        fill(g, 8, 3, 5, 1, 1)
+        fill(g, 7, 4, 7, 1, 1)
+        put(g, 8, 3, 2)           # pinch crease left
+        put(g, 12, 3, 2)          # pinch crease right
+        put(g, 9, 4, 4)           # subtle tension ridge
+        put(g, 11, 4, 4)
 
-        # Pinched scruff tuft at top center (grab point!)
-        fill(g, 7, 1, 4, 2, 1)
-        fill(g, 8, 0, 2, 1, 1)
-        put(g, 7, 2, 2)  # pinch crease left
-        put(g, 10, 2, 2) # pinch crease right
-        put(g, 8, 2, 4)  # subtle pinch highlight
-
-        # Eyes looking slightly downward (lower on face, 2x3 dark lavender-black)
-        fill(g, 4, 10, 2, 3, 6)
-        fill(g, 12, 10, 2, 3, 6)
+        # Eyes looking slightly downward (symmetric across x=10)
+        fill(g, 5, 11, 2, 3, 6)
+        fill(g, 14, 11, 2, 3, 6)
 
         frames.append(grid_to_pframe(g))
         durs.append(85)

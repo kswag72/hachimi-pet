@@ -33,13 +33,13 @@ STATES = [
     ("typing",   "03_typing",   64),
     ("happy",    "04_happy",    60),
     ("sleeping", "05_sleeping", 34),
-    ("picked",   "06_picked",   36),
+    ("picked",   "06_picked",   42),
     ("falling",  "07_falling",  40),
 ]
 
-# Stage coords of the pinched scruff tuft in 06_picked.gif (100x104, anchorX=36, art center x=9->36, y=1.5->6)
+# Stage coords of the sharp pinched scruff peak in 06_picked.gif (108x108, anchorX=42, art x=10->42, y=1->4)
 SCRUFF_STAGE_X = 64
-SCRUFF_STAGE_Y = (STAGE_H - 104) + 6  # 42
+SCRUFF_STAGE_Y = (STAGE_H - 108) + 4  # 36
 FALL_AIR_FRAMES = 4
 
 

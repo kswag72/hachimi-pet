@@ -73,6 +73,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 #define IDM_TOGGLE_VISIBLE      1002
 #define IDM_TOGGLE_TOPMOST      1003
 #define IDM_TOGGLE_CLICKTHROUGH 1004
+#define IDM_TOGGLE_GRAVITY      1005
 #define IDM_SCALE_075           1010
 #define IDM_SCALE_100           1011
 #define IDM_SCALE_125           1012
@@ -148,7 +149,7 @@ static bool             g_visible = true;
 static int              g_port = 47832;
 static DWORD            g_idle_to_sleep_sec = 300;
 static DWORD            g_stale_session_sec = 180;
-static bool             g_gravity_drop = true;
+static bool             g_gravity_drop = false;
 
 /* DIB surface */
 static HDC              g_mem_dc = NULL;
@@ -466,7 +467,7 @@ static void LoadConfig(void) {
     DWORD staleSec = (DWORD)GetPrivateProfileIntW(L"Settings", L"StaleSessionTimeout", 180, g_iniPath);
     if (staleSec >= 5 && staleSec <= 86400) g_stale_session_sec = staleSec;
 
-    g_gravity_drop = GetPrivateProfileIntW(L"Settings", L"GravityDrop", 1, g_iniPath) != 0;
+    g_gravity_drop = GetPrivateProfileIntW(L"Settings", L"GravityDrop", 0, g_iniPath) != 0;
 }
 
 static void SaveConfig(void) {
@@ -479,6 +480,7 @@ static void SaveConfig(void) {
     WritePrivateProfileStringW(L"Settings", L"Scale", buf, g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"AlwaysOnTop", g_topmost ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"ClickThrough", g_clickthrough ? L"1" : L"0", g_iniPath);
+    WritePrivateProfileStringW(L"Settings", L"GravityDrop", g_gravity_drop ? L"1" : L"0", g_iniPath);
 }
 
 static bool IsAutorunEnabled(void) {
@@ -1336,6 +1338,7 @@ static void ShowContextMenu(void) {
     AppendMenuW(hMenu, MF_STRING, IDM_TOGGLE_VISIBLE, g_visible ? L"隐藏到托盘" : L"显示桌宠");
     AppendMenuW(hMenu, MF_STRING | (g_topmost ? MF_CHECKED : 0), IDM_TOGGLE_TOPMOST, L"始终置顶");
     AppendMenuW(hMenu, MF_STRING | (g_clickthrough ? MF_CHECKED : 0), IDM_TOGGLE_CLICKTHROUGH, L"鼠标穿透");
+    AppendMenuW(hMenu, MF_STRING | (g_gravity_drop ? MF_CHECKED : 0), IDM_TOGGLE_GRAVITY, L"重力落回底边");
 
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_075, L"0.75×");
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_100, L"1.0×");
@@ -1394,6 +1397,32 @@ static void ShowContextMenu(void) {
             g_clickthrough = !g_clickthrough;
             ApplyWindowExStyles();
             SaveConfig();
+            break;
+        case IDM_TOGGLE_GRAVITY:
+            g_gravity_drop = !g_gravity_drop;
+            SaveConfig();
+            if (g_gravity_drop && g_visible && g_phys_mode == PHYS_NONE) {
+                RECT rc = { g_win_x, g_win_y, g_win_x + g_buf_w, g_win_y + g_buf_h };
+                HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi;
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(hMon, &mi)) {
+                    int groundY = mi.rcWork.bottom - g_buf_h;
+                    if (g_win_y < groundY - 4) {
+                        g_phys_mode = PHYS_FALLING;
+                        g_fall_y = (float)g_win_y;
+                        g_fall_vy = 0.0f;
+                        g_fall_ground_y = groundY;
+                        g_fall_last_ms = GetTickCount64();
+                        g_cur_state = PET_STATE_FALLING;
+                        g_frame_idx = 0;
+                        RecomputeState();
+                        RenderCurrentFrame();
+                        ScheduleAnimTimer();
+                        SetTimer(g_hwnd, TIMER_PHYSICS, 16, NULL);
+                    }
+                }
+            }
             break;
         case IDM_SCALE_075: SetScaleAnchored(0.75f); break;
         case IDM_SCALE_100: SetScaleAnchored(1.00f); break;
@@ -1482,32 +1511,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 ReleaseCapture();
                 if (g_dragging) {
                     g_dragging = false;
+                    ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
                     RECT rc = { g_win_x, g_win_y, g_win_x + g_buf_w, g_win_y + g_buf_h };
                     HMONITOR hMon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
                     MONITORINFO mi;
                     mi.cbSize = sizeof(mi);
-                    int groundY = g_win_y;
+                    int targetY = g_win_y;
                     if (GetMonitorInfoW(hMon, &mi)) {
                         const RECT *wa = &mi.rcWork;
-                        if (g_win_x + g_buf_w > wa->right) g_win_x = wa->right - g_buf_w;
-                        if (g_win_x < wa->left)            g_win_x = wa->left;
-                        groundY = wa->bottom - g_buf_h;
+                        int maxBottomY = wa->bottom - g_buf_h;
+                        if (g_gravity_drop) {
+                            targetY = maxBottomY;
+                        } else {
+                            int shortDrop = (int)(16.0f * (float)g_dpi / 96.0f + 0.5f);
+                            targetY = g_win_y + shortDrop;
+                            if (targetY > maxBottomY) targetY = maxBottomY;
+                        }
                     }
-                    if (g_gravity_drop && g_win_y < groundY - 4) {
+                    if (g_win_y < targetY - 2) {
                         g_phys_mode = PHYS_FALLING;
                         g_fall_y = (float)g_win_y;
                         g_fall_vy = 0.0f;
-                        g_fall_ground_y = groundY;
+                        g_fall_ground_y = targetY;
                         g_fall_last_ms = GetTickCount64();
                         g_cur_state = PET_STATE_FALLING;
                         g_frame_idx = 0;
                         RecomputeState();
                         RenderCurrentFrame();
                         ScheduleAnimTimer();
-                        SetTimer(hwnd, TIMER_PHYSICS, 16, NULL);
+                        SetTimer(g_hwnd, TIMER_PHYSICS, 16, NULL);
                     } else {
-                        if (g_gravity_drop && g_win_y > groundY) g_win_y = groundY;
-                        else ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
                         SetWindowPos(hwnd, NULL, g_win_x, g_win_y, 0, 0,
                                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                         g_phys_mode = PHYS_LANDING;
