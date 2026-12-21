@@ -1,9 +1,10 @@
 /*
- * Hachimi Deskpet (Pure Win32 C)
+ * Hachimi Deskpet (Zero-CRT Pure Win32 C)
  * Ultra-lightweight pixel cat desktop pet synchronized with Antigravity hooks
  * over 127.0.0.1:47832 (Windows local + WSL2 Ubuntu + SSH RemoteForward).
  *
- * Zero Electron / Qt / .NET / WebView2 / GDI+ / Python runtime dependencies.
+ * Linked with /NODEFAULTLIB: zero CRT DLLs, zero Electron / Qt / .NET / WebView2 / GDI+ / Python.
+ * Assets packed as a single Windows native LZMS blob (unpacked once at startup via cabinet.dll).
  */
 
 #ifndef _WIN32_WINNT
@@ -15,21 +16,24 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <intrin.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <wchar.h>
 
 #include "pet_assets.h"
 
-#pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "user32.lib")
-#pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "advapi32.lib")
+/* Required by MSVC x64 when using floating-point without CRT */
+int _fltused = 0x9875;
+
+#pragma function(memset, memcpy)
+void *memset(void *dst, int val, size_t n) {
+    __stosb((unsigned char *)dst, (unsigned char)val, n);
+    return dst;
+}
+void *memcpy(void *dst, const void *src, size_t n) {
+    __movsb((unsigned char *)dst, (const unsigned char *)src, n);
+    return dst;
+}
 
 /* Resource & Window Constants */
 #define IDI_APPICON             101
@@ -108,7 +112,6 @@ typedef struct HookEventMsg {
 } HookEventMsg;
 
 /* Global state */
-static HINSTANCE        g_hInst = NULL;
 static HWND             g_hwnd = NULL;
 static HWND             g_tooltip = NULL;
 static UINT             g_msgTaskbarCreated = 0;
@@ -116,8 +119,11 @@ static HICON            g_appIcon = NULL;
 static wchar_t          g_exePath[MAX_PATH];
 static wchar_t          g_iniPath[MAX_PATH];
 
-/* Decompressed pixel pool */
-static uint8_t         *g_pixel_pool = NULL;
+/* Unpacked single asset blob: [palettes][frames][pixels] */
+static uint8_t         *g_asset_blob = NULL;
+static const uint32_t  *g_palettes = NULL;
+static const PetFrame  *g_frames = NULL;
+static const uint8_t   *g_pixel_pool = NULL;
 
 /* Config & window geometry */
 static int              g_win_x = 0;
@@ -164,13 +170,13 @@ static bool             g_tooltip_visible = false;
 static SessionEntry     g_sessions[MAX_SESSIONS];
 static ULONGLONG        g_last_activity_ms = 0;
 static ULONGLONG        g_happy_until_ms = 0;
-static char             g_happy_src[MAX_SRC_LEN] = {0};
+static char             g_happy_src[MAX_SRC_LEN];
 
 /* Status snapshot shared with TCP GET /status thread */
 static SRWLOCK          g_status_lock = SRWLOCK_INIT;
-static char             g_status_json[320] = "{\"state\":\"idle\",\"sessions\":0,\"sources\":[],\"visible\":true}";
-static wchar_t          g_status_tip[256] = L"发呆 · 待命";
-static wchar_t          g_menu_summary[256] = L"状态: 发呆 (待命)";
+static char             g_status_json[320];
+static wchar_t          g_status_tip[256];
+static wchar_t          g_menu_summary[256];
 
 /* Winsock listener thread */
 static volatile LONG    g_stop_server = 0;
@@ -178,8 +184,144 @@ static SOCKET           g_listen_sock = INVALID_SOCKET;
 static HANDLE           g_server_thread = NULL;
 
 /* ============================================================================
- * Helpers
+ * Minimal Zero-CRT Helpers
  * ============================================================================ */
+
+static size_t StrLenA(const char *s) {
+    size_t n = 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+static bool MemEq(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
+static bool StrEqA(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) return false;
+        ++a; ++b;
+    }
+    return (*a == *b);
+}
+
+static bool StrStartsWithA(const char *s, const char *prefix) {
+    while (*prefix) {
+        if (*s++ != *prefix++) return false;
+    }
+    return true;
+}
+
+static const char *MemChrA(const char *s, char ch, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (s[i] == ch) return s + i;
+    }
+    return NULL;
+}
+
+static const char *StrChrA(const char *s, char ch) {
+    while (*s) {
+        if (*s == ch) return s;
+        ++s;
+    }
+    return NULL;
+}
+
+static const char *StrStrA(const char *hay, const char *needle) {
+    size_t nlen = StrLenA(needle);
+    if (nlen == 0) return hay;
+    for (; *hay; ++hay) {
+        if (*hay == *needle && MemEq(hay, needle, nlen)) return hay;
+    }
+    return NULL;
+}
+
+static void CopyStrSafeA(char *dst, size_t dst_cap, const char *src) {
+    if (dst_cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t i = 0;
+    while (src[i] && i + 1 < dst_cap) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
+}
+
+static size_t AppendStrA(char *dst, size_t cap, size_t pos, const char *s) {
+    while (*s && pos + 1 < cap) dst[pos++] = *s++;
+    if (pos < cap) dst[pos] = '\0';
+    return pos;
+}
+
+static size_t AppendUintA(char *dst, size_t cap, size_t pos, unsigned int v) {
+    char tmp[16];
+    int len = 0;
+    if (v == 0) {
+        tmp[len++] = '0';
+    } else {
+        while (v > 0 && len < 16) {
+            tmp[len++] = (char)('0' + (v % 10));
+            v /= 10;
+        }
+    }
+    while (len > 0 && pos + 1 < cap) dst[pos++] = tmp[--len];
+    if (pos < cap) dst[pos] = '\0';
+    return pos;
+}
+
+static int ParseIntW(const wchar_t *s) {
+    int sign = 1;
+    int v = 0;
+    while (*s == L' ' || *s == L'\t') ++s;
+    if (*s == L'-') { sign = -1; ++s; }
+    else if (*s == L'+') { ++s; }
+    while (*s >= L'0' && *s <= L'9') {
+        v = v * 10 + (int)(*s - L'0');
+        ++s;
+    }
+    return sign * v;
+}
+
+static float ParseScaleW(const wchar_t *s) {
+    float v = 0.0f;
+    while (*s == L' ' || *s == L'\t') ++s;
+    while (*s >= L'0' && *s <= L'9') {
+        v = v * 10.0f + (float)(*s - L'0');
+        ++s;
+    }
+    if (*s == L'.') {
+        ++s;
+        float place = 0.1f;
+        while (*s >= L'0' && *s <= L'9') {
+            v += (float)(*s - L'0') * place;
+            place *= 0.1f;
+            ++s;
+        }
+    }
+    return v;
+}
+
+static void FormatScaleW(wchar_t *buf, float s) {
+    int hundredths = (int)(s * 100.0f + 0.5f);
+    wsprintfW(buf, L"%d.%02d", hundredths / 100, hundredths % 100);
+}
+
+static void CopyStrSafeW(wchar_t *dst, int cap, const wchar_t *src) {
+    if (cap <= 0) return;
+    if (!src) { dst[0] = L'\0'; return; }
+    lstrcpynW(dst, src, cap);
+}
+
+static void Utf8ToWide(const char *src, wchar_t *dst, int dst_cap) {
+    if (!dst || dst_cap <= 0) return;
+    if (!src || !src[0]) { dst[0] = L'\0'; return; }
+    int n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_cap);
+    if (n <= 0) dst[0] = L'\0';
+    dst[dst_cap - 1] = L'\0';
+}
 
 static const wchar_t *StateLabelZh(PetAnimState st) {
     switch (st) {
@@ -203,51 +345,46 @@ static const char *StateNameEn(PetAnimState st) {
     }
 }
 
-static void CopyStrSafe(char *dst, size_t dst_cap, const char *src) {
-    if (dst_cap == 0) return;
-    if (!src) {
-        dst[0] = '\0';
-        return;
-    }
-    size_t len = strlen(src);
-    if (len >= dst_cap) len = dst_cap - 1;
-    memcpy(dst, src, len);
-    dst[len] = '\0';
-}
+/* ============================================================================
+ * Startup Asset Decompression (Windows native cabinet.dll LZMS)
+ * ============================================================================ */
 
-static void Utf8ToWide(const char *src, wchar_t *dst, int dst_cap) {
-    if (!dst || dst_cap <= 0) return;
-    if (!src || !src[0]) {
-        dst[0] = L'\0';
-        return;
-    }
-    int n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_cap);
-    if (n <= 0) dst[0] = L'\0';
-    dst[dst_cap - 1] = L'\0';
-}
+static bool UnpackAssetBlob(void) {
+    typedef BOOL(WINAPI *PFN_CreateDecompressor)(DWORD, LPVOID, PVOID *);
+    typedef BOOL(WINAPI *PFN_Decompress)(PVOID, LPCVOID, SIZE_T, PVOID, SIZE_T, PSIZE_T);
+    typedef BOOL(WINAPI *PFN_CloseDecompressor)(PVOID);
 
-static void LzssDecompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
-    size_t si = 0, di = 0;
-    while (di < dst_len && si < src_len) {
-        uint8_t flags = src[si++];
-        for (int bit = 0; bit < 8 && di < dst_len; ++bit) {
-            if (flags & (1u << bit)) {
-                if (si + 2 > src_len) return;
-                uint16_t tok = (uint16_t)src[si] | ((uint16_t)src[si + 1] << 8);
-                si += 2;
-                size_t dist = (size_t)(tok >> 4) + 1;
-                size_t len  = (size_t)(tok & 0x0Fu) + 3;
-                if (dist > di) return;
-                for (size_t k = 0; k < len && di < dst_len; ++k) {
-                    dst[di] = dst[di - dist];
-                    ++di;
-                }
-            } else {
-                if (si >= src_len) return;
-                dst[di++] = src[si++];
+    g_asset_blob = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, PET_BLOB_RAW_SIZE);
+    if (!g_asset_blob) return false;
+
+    HMODULE hCab = LoadLibraryW(L"cabinet.dll");
+    if (!hCab) return false;
+
+    PFN_CreateDecompressor pCreate = (PFN_CreateDecompressor)GetProcAddress(hCab, "CreateDecompressor");
+    PFN_Decompress         pDecomp = (PFN_Decompress)GetProcAddress(hCab, "Decompress");
+    PFN_CloseDecompressor  pClose  = (PFN_CloseDecompressor)GetProcAddress(hCab, "CloseDecompressor");
+
+    bool ok = false;
+    if (pCreate && pDecomp && pClose) {
+        PVOID hDec = NULL;
+        if (pCreate(PET_COMPRESS_ALGO, NULL, &hDec) && hDec) {
+            SIZE_T outSize = 0;
+            if (pDecomp(hDec, g_pet_blob_comp, PET_BLOB_COMP_SIZE,
+                        g_asset_blob, PET_BLOB_RAW_SIZE, &outSize) &&
+                outSize == PET_BLOB_RAW_SIZE) {
+                ok = true;
             }
+            pClose(hDec);
         }
     }
+    FreeLibrary(hCab);
+
+    if (ok) {
+        g_palettes   = (const uint32_t *)(g_asset_blob + PET_PALETTES_OFFSET);
+        g_frames     = (const PetFrame *)(g_asset_blob + PET_FRAMES_OFFSET);
+        g_pixel_pool = g_asset_blob + PET_PIXELS_OFFSET;
+    }
+    return ok;
 }
 
 /* ============================================================================
@@ -255,13 +392,19 @@ static void LzssDecompress(const uint8_t *src, size_t src_len, uint8_t *dst, siz
  * ============================================================================ */
 
 static void InitPaths(void) {
-    GetModuleFileNameW(NULL, g_exePath, MAX_PATH);
-    wcsncpy_s(g_iniPath, MAX_PATH, g_exePath, _TRUNCATE);
-    wchar_t *slash = wcsrchr(g_iniPath, L'\\');
+    DWORD len = GetModuleFileNameW(NULL, g_exePath, MAX_PATH);
+    if (len >= MAX_PATH) len = MAX_PATH - 1;
+    g_exePath[len] = L'\0';
+    CopyStrSafeW(g_iniPath, MAX_PATH, g_exePath);
+
+    wchar_t *slash = NULL;
+    for (wchar_t *p = g_iniPath; *p; ++p) {
+        if (*p == L'\\') slash = p;
+    }
     if (slash) {
-        wcscpy_s(slash + 1, MAX_PATH - (size_t)(slash + 1 - g_iniPath), L"hachimi-deskpet.ini");
+        CopyStrSafeW(slash + 1, MAX_PATH - (int)(slash + 1 - g_iniPath), L"hachimi-deskpet.ini");
     } else {
-        wcscpy_s(g_iniPath, MAX_PATH, L"hachimi-deskpet.ini");
+        CopyStrSafeW(g_iniPath, MAX_PATH, L"hachimi-deskpet.ini");
     }
 }
 
@@ -269,15 +412,15 @@ static void LoadConfig(void) {
     wchar_t buf[64];
 
     if (GetPrivateProfileStringW(L"Settings", L"X", L"", buf, 64, g_iniPath) > 0) {
-        g_win_x = _wtoi(buf);
+        g_win_x = ParseIntW(buf);
         if (GetPrivateProfileStringW(L"Settings", L"Y", L"", buf, 64, g_iniPath) > 0) {
-            g_win_y = _wtoi(buf);
+            g_win_y = ParseIntW(buf);
             g_has_saved_pos = true;
         }
     }
 
     if (GetPrivateProfileStringW(L"Settings", L"Scale", L"1.0", buf, 64, g_iniPath) > 0) {
-        float s = (float)_wtof(buf);
+        float s = ParseScaleW(buf);
         if (s >= 0.5f && s <= 3.0f) g_scale = s;
     }
 
@@ -289,7 +432,7 @@ static void LoadConfig(void) {
 
     DWORD envLen = GetEnvironmentVariableW(L"HACHIMI_PORT", buf, 64);
     if (envLen > 0 && envLen < 64) {
-        int ep = _wtoi(buf);
+        int ep = ParseIntW(buf);
         if (ep > 0 && ep <= 65535) g_port = ep;
     }
 
@@ -302,11 +445,11 @@ static void LoadConfig(void) {
 
 static void SaveConfig(void) {
     wchar_t buf[64];
-    swprintf_s(buf, 64, L"%d", g_win_x);
+    wsprintfW(buf, L"%d", g_win_x);
     WritePrivateProfileStringW(L"Settings", L"X", buf, g_iniPath);
-    swprintf_s(buf, 64, L"%d", g_win_y);
+    wsprintfW(buf, L"%d", g_win_y);
     WritePrivateProfileStringW(L"Settings", L"Y", buf, g_iniPath);
-    swprintf_s(buf, 64, L"%.2f", g_scale);
+    FormatScaleW(buf, g_scale);
     WritePrivateProfileStringW(L"Settings", L"Scale", buf, g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"AlwaysOnTop", g_topmost ? L"1" : L"0", g_iniPath);
     WritePrivateProfileStringW(L"Settings", L"ClickThrough", g_clickthrough ? L"1" : L"0", g_iniPath);
@@ -332,8 +475,8 @@ static void ToggleAutorun(void) {
         RegDeleteValueW(hKey, RUN_REG_NAME);
     } else {
         wchar_t val[MAX_PATH + 4];
-        swprintf_s(val, MAX_PATH + 4, L"\"%s\"", g_exePath);
-        DWORD cb = (DWORD)((wcslen(val) + 1) * sizeof(wchar_t));
+        wsprintfW(val, L"\"%s\"", g_exePath);
+        DWORD cb = (DWORD)((lstrlenW(val) + 1) * sizeof(wchar_t));
         RegSetValueExW(hKey, RUN_REG_NAME, 0, REG_SZ, (const BYTE *)val, cb);
     }
     RegCloseKey(hKey);
@@ -368,7 +511,7 @@ static void EnablePerMonitorDpiV2(void) {
         (PFN_SetProcessDpiAwarenessContext)GetProcAddress(
             GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
     if (pSetCtx) {
-        if (pSetCtx((DPI_AWARENESS_CONTEXT)-4)) return; /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+        if (pSetCtx((DPI_AWARENESS_CONTEXT)-4)) return;
     }
     SetProcessDPIAware();
 }
@@ -398,9 +541,7 @@ static bool EnsureSurface(void) {
     if (w < 32) w = 32;
     if (h < 32) h = 32;
 
-    if (g_dib && g_buf_w == w && g_buf_h == h) {
-        return true;
-    }
+    if (g_dib && g_buf_w == w && g_buf_h == h) return true;
 
     FreeSurface();
 
@@ -410,7 +551,7 @@ static bool EnsureSurface(void) {
     memset(&bmi, 0, sizeof(bmi));
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = w;
-    bmi.bmiHeader.biHeight      = -h; /* top-down */
+    bmi.bmiHeader.biHeight      = -h;
     bmi.bmiHeader.biPlanes      = 1;
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -431,7 +572,9 @@ static bool EnsureSurface(void) {
     g_anchor_px_y = (int)(CANVAS_ANCHOR_Y * renderScale + 0.5f);
 
     if (w > g_x_lut_cap) {
-        int *nlut = (int *)realloc(g_x_lut, (size_t)w * sizeof(int));
+        int *nlut = g_x_lut
+            ? (int *)HeapReAlloc(GetProcessHeap(), 0, g_x_lut, (SIZE_T)w * sizeof(int))
+            : (int *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)w * sizeof(int));
         if (nlut) {
             g_x_lut = nlut;
             g_x_lut_cap = w;
@@ -483,25 +626,23 @@ static void RenderCurrentFrame(void) {
     if (!g_hwnd || !g_visible || !g_pixel_pool) return;
     if (!EnsureSurface() || !g_dib_bits || !g_x_lut) return;
 
-    /* Clear canvas to fully transparent */
     memset(g_dib_bits, 0, (size_t)g_buf_w * (size_t)g_buf_h * sizeof(uint32_t));
 
-    const PetAnim *anim = &g_pet_anims[g_cur_state];
-    if (g_frame_idx >= anim->frame_count) g_frame_idx = 0;
-    const PetFrame *fr = &anim->frames[g_frame_idx];
+    uint16_t fcount = g_pet_frame_counts[g_cur_state];
+    if (g_frame_idx >= fcount) g_frame_idx = 0;
+    const PetFrame *fr = &g_frames[g_pet_frame_starts[g_cur_state] + g_frame_idx];
+    const uint32_t *pal = g_palettes + ((size_t)g_cur_state * 256u);
 
     if (fr->crop_w > 0 && fr->crop_h > 0) {
         float sx = 1.0f, sy = 1.0f;
         GetBounceScale(&sx, &sy);
 
         float baseScale = g_scale * ((float)g_dpi / 96.0f);
-        /* Effective pixel-to-screen scale from native (half-res) grid */
         float effX = baseScale * (float)PET_NATIVE_SCALE * sx;
         float effY = baseScale * (float)PET_NATIVE_SCALE * sy;
         float invX = 1.0f / effX;
         float invY = 1.0f / effY;
 
-        /* Native frame rect relative to native foot anchor */
         const float natAnchorX = (float)(PET_ANCHOR_X / PET_NATIVE_SCALE);
         const float natAnchorY = (float)(PET_ANCHOR_Y / PET_NATIVE_SCALE);
 
@@ -523,7 +664,6 @@ static void RenderCurrentFrame(void) {
         if (dy0 < 0) dy0 = 0;
         if (dy1 > g_buf_h) dy1 = g_buf_h;
 
-        /* Precompute source X index LUT for tight horizontal span */
         int validX0 = dx1, validX1 = dx0;
         for (int dx = dx0; dx < dx1; ++dx) {
             float natX = ((float)dx + 0.5f - ax) * invX + natAnchorX;
@@ -539,7 +679,6 @@ static void RenderCurrentFrame(void) {
 
         if (validX0 < validX1) {
             const uint8_t *srcBase = g_pixel_pool + fr->pixel_offset;
-            const uint32_t *pal = anim->palette;
             int cw = (int)fr->crop_w;
             int ch = (int)fr->crop_h;
 
@@ -562,9 +701,9 @@ static void RenderCurrentFrame(void) {
         }
     }
 
-    POINT ptDst  = { g_win_x, g_win_y };
-    SIZE  szWnd  = { g_buf_w, g_buf_h };
-    POINT ptSrc  = { 0, 0 };
+    POINT ptDst = { g_win_x, g_win_y };
+    SIZE  szWnd = { g_buf_w, g_buf_h };
+    POINT ptSrc = { 0, 0 };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
 
     HDC screenDC = GetDC(NULL);
@@ -574,9 +713,9 @@ static void RenderCurrentFrame(void) {
 
 static void ScheduleAnimTimer(void) {
     if (!g_hwnd || !g_visible) return;
-    const PetAnim *anim = &g_pet_anims[g_cur_state];
-    if (g_frame_idx >= anim->frame_count) g_frame_idx = 0;
-    UINT delay = anim->frames[g_frame_idx].delay_ms;
+    uint16_t fcount = g_pet_frame_counts[g_cur_state];
+    if (g_frame_idx >= fcount) g_frame_idx = 0;
+    UINT delay = g_frames[g_pet_frame_starts[g_cur_state] + g_frame_idx].delay_ms;
     if (delay < 20) delay = 20;
     SetTimer(g_hwnd, TIMER_ANIM, delay, NULL);
 }
@@ -636,7 +775,7 @@ static void UpdateTooltipText(void) {
     if (!g_tooltip) return;
     wchar_t tipCopy[256];
     AcquireSRWLockShared(&g_status_lock);
-    wcscpy_s(tipCopy, 256, g_status_tip);
+    CopyStrSafeW(tipCopy, 256, g_status_tip);
     ReleaseSRWLockShared(&g_status_lock);
 
     TTTOOLINFOW ti;
@@ -680,11 +819,9 @@ static void AddOrUpdateTrayIcon(bool add) {
     nid.uCallbackMessage = WM_APP_TRAYICON;
     nid.hIcon = g_appIcon;
 
-    wchar_t tipCopy[128];
     AcquireSRWLockShared(&g_status_lock);
-    wcsncpy_s(tipCopy, 128, g_status_tip, _TRUNCATE);
+    CopyStrSafeW(nid.szTip, 128, g_status_tip);
     ReleaseSRWLockShared(&g_status_lock);
-    wcsncpy_s(nid.szTip, 128, tipCopy, _TRUNCATE);
 
     Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &nid);
 }
@@ -727,10 +864,10 @@ static void ShowFromTray(void) {
 static void AppendUniqueSource(char sources[][MAX_SRC_LEN], int *count, int maxCount, const char *src) {
     if (!src || !src[0]) return;
     for (int i = 0; i < *count; ++i) {
-        if (strcmp(sources[i], src) == 0) return;
+        if (StrEqA(sources[i], src)) return;
     }
     if (*count < maxCount) {
-        CopyStrSafe(sources[*count], MAX_SRC_LEN, src);
+        CopyStrSafeA(sources[*count], MAX_SRC_LEN, src);
         (*count)++;
     }
 }
@@ -777,7 +914,6 @@ static void RecomputeState(void) {
         if (nextDeadline == 0 || sleepAt < nextDeadline) nextDeadline = sleepAt;
     }
 
-    /* Schedule exact next deadline timer (zero polling!) */
     if (nextDeadline > now) {
         ULONGLONG wait = nextDeadline - now;
         if (wait > 0x7FFFFFF0ULL) wait = 0x7FFFFFF0ULL;
@@ -790,18 +926,20 @@ static void RecomputeState(void) {
                               ? (PetAnimState)g_preview_state
                               : autoState;
 
-    /* Build joined source string */
-    char joinedUtf8[256] = {0};
-    char jsonSources[256] = {0};
+    char joinedUtf8[256];
+    char jsonSources[256];
+    joinedUtf8[0] = '\0';
+    jsonSources[0] = '\0';
     size_t jpos = 0, spos = 0;
     for (int i = 0; i < srcCount; ++i) {
-        int wn = snprintf(joinedUtf8 + jpos, sizeof(joinedUtf8) - jpos,
-                          i == 0 ? "%s" : ", %s", sources[i]);
-        if (wn > 0 && jpos + (size_t)wn < sizeof(joinedUtf8)) jpos += (size_t)wn;
-
-        wn = snprintf(jsonSources + spos, sizeof(jsonSources) - spos,
-                      i == 0 ? "\"%s\"" : ",\"%s\"", sources[i]);
-        if (wn > 0 && spos + (size_t)wn < sizeof(jsonSources)) spos += (size_t)wn;
+        if (i > 0) {
+            jpos = AppendStrA(joinedUtf8, sizeof(joinedUtf8), jpos, ", ");
+            spos = AppendStrA(jsonSources, sizeof(jsonSources), spos, ",");
+        }
+        jpos = AppendStrA(joinedUtf8, sizeof(joinedUtf8), jpos, sources[i]);
+        spos = AppendStrA(jsonSources, sizeof(jsonSources), spos, "\"");
+        spos = AppendStrA(jsonSources, sizeof(jsonSources), spos, sources[i]);
+        spos = AppendStrA(jsonSources, sizeof(jsonSources), spos, "\"");
     }
 
     wchar_t joinedW[256];
@@ -812,33 +950,41 @@ static void RecomputeState(void) {
     wchar_t newSummary[256];
 
     if (g_preview_state >= 0) {
-        swprintf_s(newTip, 256, L"%s · 预览模式", label);
-        swprintf_s(newSummary, 256, L"状态: %s (预览模式)", label);
+        wsprintfW(newTip, L"%s · 预览模式", label);
+        wsprintfW(newSummary, L"状态: %s (预览模式)", label);
     } else if (srcCount > 0) {
-        swprintf_s(newTip, 256, L"%s · %s", label, joinedW);
+        wsprintfW(newTip, L"%s · %s", label, joinedW);
         if (activeCount > 0) {
-            swprintf_s(newSummary, 256, L"状态: %s (%d个会话 · %s)", label, activeCount, joinedW);
+            wsprintfW(newSummary, L"状态: %s (%d个会话 · %s)", label, activeCount, joinedW);
         } else {
-            swprintf_s(newSummary, 256, L"状态: %s (%s)", label, joinedW);
+            wsprintfW(newSummary, L"状态: %s (%s)", label, joinedW);
         }
     } else {
-        swprintf_s(newTip, 256, L"%s · 待命", label);
-        swprintf_s(newSummary, 256, L"状态: %s (待命)", label);
+        wsprintfW(newTip, L"%s · 待命", label);
+        wsprintfW(newSummary, L"状态: %s (待命)", label);
     }
 
+    char newJson[320];
+    size_t p = 0;
+    p = AppendStrA(newJson, sizeof(newJson), p, "{\"state\":\"");
+    p = AppendStrA(newJson, sizeof(newJson), p, StateNameEn(target));
+    p = AppendStrA(newJson, sizeof(newJson), p, "\",\"sessions\":");
+    p = AppendUintA(newJson, sizeof(newJson), p, (unsigned int)activeCount);
+    p = AppendStrA(newJson, sizeof(newJson), p, ",\"sources\":[");
+    p = AppendStrA(newJson, sizeof(newJson), p, jsonSources);
+    p = AppendStrA(newJson, sizeof(newJson), p, "],\"visible\":");
+    p = AppendStrA(newJson, sizeof(newJson), p, g_visible ? "true" : "false");
+    AppendStrA(newJson, sizeof(newJson), p, "}");
+
     AcquireSRWLockExclusive(&g_status_lock);
-    wcscpy_s(g_status_tip, 256, newTip);
-    wcscpy_s(g_menu_summary, 256, newSummary);
-    snprintf(g_status_json, sizeof(g_status_json),
-             "{\"state\":\"%s\",\"sessions\":%d,\"sources\":[%s],\"visible\":%s}",
-             StateNameEn(target), activeCount, jsonSources, g_visible ? "true" : "false");
+    CopyStrSafeW(g_status_tip, 256, newTip);
+    CopyStrSafeW(g_menu_summary, 256, newSummary);
+    CopyStrSafeA(g_status_json, sizeof(g_status_json), newJson);
     ReleaseSRWLockExclusive(&g_status_lock);
 
     SetWindowTextW(g_hwnd, newTip);
     AddOrUpdateTrayIcon(false);
-    if (g_tooltip_visible) {
-        UpdateTooltipText();
-    }
+    if (g_tooltip_visible) UpdateTooltipText();
 
     if (target != g_cur_state) {
         g_cur_state = target;
@@ -854,9 +1000,7 @@ static int FindOrAllocSession(const char *src, const char *cid, bool create) {
     int freeIdx = -1;
     for (int i = 0; i < MAX_SESSIONS; ++i) {
         if (g_sessions[i].active) {
-            if (strcmp(g_sessions[i].src, src) == 0 && strcmp(g_sessions[i].cid, cid) == 0) {
-                return i;
-            }
+            if (StrEqA(g_sessions[i].src, src) && StrEqA(g_sessions[i].cid, cid)) return i;
         } else if (freeIdx < 0) {
             freeIdx = i;
         }
@@ -864,8 +1008,8 @@ static int FindOrAllocSession(const char *src, const char *cid, bool create) {
     if (!create || freeIdx < 0) return -1;
     g_sessions[freeIdx].active = true;
     g_sessions[freeIdx].kind = SESSION_NONE;
-    CopyStrSafe(g_sessions[freeIdx].src, MAX_SRC_LEN, src);
-    CopyStrSafe(g_sessions[freeIdx].cid, MAX_CID_LEN, cid);
+    CopyStrSafeA(g_sessions[freeIdx].src, MAX_SRC_LEN, src);
+    CopyStrSafeA(g_sessions[freeIdx].cid, MAX_CID_LEN, cid);
     return freeIdx;
 }
 
@@ -877,27 +1021,27 @@ static void HandleHookEvent(const HookEventMsg *msg) {
 
     g_last_activity_ms = now;
 
-    if (strcmp(msg->event, "SessionStart") == 0) {
+    if (StrEqA(msg->event, "SessionStart")) {
         int idx = FindOrAllocSession(src, cid, false);
         if (idx >= 0) g_sessions[idx].last_seen_ms = now;
-    } else if (strcmp(msg->event, "PreInvocation") == 0) {
+    } else if (StrEqA(msg->event, "PreInvocation")) {
         int idx = FindOrAllocSession(src, cid, true);
         if (idx >= 0) {
             g_sessions[idx].kind = SESSION_THINKING;
             g_sessions[idx].last_seen_ms = now;
         }
-    } else if (strcmp(msg->event, "PreToolUse") == 0) {
+    } else if (StrEqA(msg->event, "PreToolUse")) {
         int idx = FindOrAllocSession(src, cid, true);
         if (idx >= 0) {
             g_sessions[idx].kind = SESSION_TYPING;
             g_sessions[idx].last_seen_ms = now;
         }
-    } else if (strcmp(msg->event, "Stop") == 0) {
+    } else if (StrEqA(msg->event, "Stop")) {
         int idx = FindOrAllocSession(src, cid, false);
         if (idx >= 0) g_sessions[idx].active = false;
-        if (strcmp(msg->reason, "NO_TOOL_CALL") == 0) {
+        if (StrEqA(msg->reason, "NO_TOOL_CALL")) {
             g_happy_until_ms = now + 6000ULL;
-            CopyStrSafe(g_happy_src, MAX_SRC_LEN, src);
+            CopyStrSafeA(g_happy_src, MAX_SRC_LEN, src);
         }
     }
 
@@ -909,7 +1053,7 @@ static void HandleHookEvent(const HookEventMsg *msg) {
  * ============================================================================ */
 
 static bool ExtractJsonString(const char *json, size_t len, const char *key, char *out, size_t out_cap) {
-    size_t klen = strlen(key);
+    size_t klen = StrLenA(key);
     size_t i = 0;
     int depth = 0;
     bool inStr = false;
@@ -918,29 +1062,15 @@ static bool ExtractJsonString(const char *json, size_t len, const char *key, cha
     while (i < len) {
         char c = json[i];
         if (inStr) {
-            if (esc) {
-                esc = false;
-            } else if (c == '\\') {
-                esc = true;
-            } else if (c == '"') {
-                inStr = false;
-            }
+            if (esc) { esc = false; }
+            else if (c == '\\') { esc = true; }
+            else if (c == '"') { inStr = false; }
             ++i;
             continue;
         }
-
-        if (c == '{' || c == '[') {
-            depth++;
-            ++i;
-            continue;
-        }
-        if (c == '}' || c == ']') {
-            depth--;
-            ++i;
-            continue;
-        }
+        if (c == '{' || c == '[') { depth++; ++i; continue; }
+        if (c == '}' || c == ']') { depth--; ++i; continue; }
         if (c == '"' && depth == 1) {
-            /* Read key */
             size_t kstart = ++i;
             while (i < len) {
                 char kc = json[i];
@@ -950,12 +1080,12 @@ static bool ExtractJsonString(const char *json, size_t len, const char *key, cha
                 ++i;
             }
             size_t kend = i;
-            if (i < len) ++i; /* closing quote */
+            if (i < len) ++i;
             while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
             if (i < len && json[i] == ':') {
                 ++i;
                 while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
-                bool match = (kend - kstart == klen) && (memcmp(json + kstart, key, klen) == 0);
+                bool match = (kend - kstart == klen) && MemEq(json + kstart, key, klen);
                 if (match && i < len && json[i] == '"') {
                     ++i;
                     size_t o = 0;
@@ -965,12 +1095,8 @@ static bool ExtractJsonString(const char *json, size_t len, const char *key, cha
                         if (ves) {
                             ves = false;
                             if (o + 1 < out_cap) {
-                                switch (vc) {
-                                    case 'n': out[o++] = '\n'; break;
-                                    case 'r': out[o++] = '\r'; break;
-                                    case 't': out[o++] = '\t'; break;
-                                    default:  out[o++] = vc;   break;
-                                }
+                                if (vc == 'n' || vc == 'r' || vc == 't') out[o++] = ' ';
+                                else out[o++] = vc;
                             }
                         } else if (vc == '\\') {
                             ves = true;
@@ -986,10 +1112,7 @@ static bool ExtractJsonString(const char *json, size_t len, const char *key, cha
             }
             continue;
         }
-        if (c == '"') {
-            inStr = true;
-            esc = false;
-        }
+        if (c == '"') { inStr = true; esc = false; }
         ++i;
     }
     return false;
@@ -1043,11 +1166,10 @@ static DWORD WINAPI ServerThreadProc(LPVOID param) {
             if (n <= 0) break;
             total += n;
             buf[total] = '\0';
-            if (memchr(buf, '\n', (size_t)total)) {
-                /* Wait for HTTP body if header just arrived */
-                if (strncmp(buf, "POST ", 5) == 0) {
-                    const char *sep = strstr(buf, "\r\n\r\n");
-                    if (sep && strchr(sep + 4, '}')) break;
+            if (MemChrA(buf, '\n', (size_t)total)) {
+                if (StrStartsWithA(buf, "POST ")) {
+                    const char *sep = StrStrA(buf, "\r\n\r\n");
+                    if (sep && StrChrA(sep + 4, '}')) break;
                 } else {
                     break;
                 }
@@ -1056,34 +1178,37 @@ static DWORD WINAPI ServerThreadProc(LPVOID param) {
 
         if (total > 0) {
             buf[total] = '\0';
-            bool isHttp = (strncmp(buf, "POST ", 5) == 0 || strncmp(buf, "GET ", 4) == 0);
+            bool isHttp = StrStartsWithA(buf, "POST ") || StrStartsWithA(buf, "GET ");
 
-            if (strncmp(buf, "GET /status", 11) == 0) {
+            if (StrStartsWithA(buf, "GET /status")) {
                 char jcopy[320];
                 AcquireSRWLockShared(&g_status_lock);
-                strcpy_s(jcopy, sizeof(jcopy), g_status_json);
+                CopyStrSafeA(jcopy, sizeof(jcopy), g_status_json);
                 ReleaseSRWLockShared(&g_status_lock);
 
                 char resp[512];
-                int rlen = snprintf(resp, sizeof(resp),
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                                    "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
-                                    strlen(jcopy), jcopy);
-                if (rlen > 0) send(cs, resp, rlen, 0);
+                size_t p = 0;
+                p = AppendStrA(resp, sizeof(resp), p,
+                               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
+                p = AppendUintA(resp, sizeof(resp), p, (unsigned int)StrLenA(jcopy));
+                p = AppendStrA(resp, sizeof(resp), p, "\r\nConnection: close\r\n\r\n");
+                p = AppendStrA(resp, sizeof(resp), p, jcopy);
+                send(cs, resp, (int)p, 0);
                 closesocket(cs);
                 continue;
             }
 
             const char *json = buf;
             if (isHttp) {
-                const char *sep = strstr(buf, "\r\n\r\n");
+                const char *sep = StrStrA(buf, "\r\n\r\n");
                 json = sep ? (sep + 4) : buf;
-                const char *ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                                 "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-                send(cs, ok, (int)strlen(ok), 0);
+                static const char ok[] =
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+                send(cs, ok, (int)(sizeof(ok) - 1), 0);
             }
 
-            size_t jlen = strlen(json);
+            size_t jlen = StrLenA(json);
             HookEventMsg *msg = (HookEventMsg *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(HookEventMsg));
             if (msg) {
                 if (!ExtractJsonString(json, jlen, "event", msg->event, MAX_EVENT_LEN)) {
@@ -1116,12 +1241,12 @@ static DWORD WINAPI ServerThreadProc(LPVOID param) {
 }
 
 /* ============================================================================
- * Context Menu (Shared by Pet Right-Click & Tray Right-Click)
+ * Context Menu
  * ============================================================================ */
 
 static bool ScaleEq(float a, float b) {
     float d = a - b;
-    return (d < 0 ? -d : d) < 0.02f;
+    return (d < 0.0f ? -d : d) < 0.02f;
 }
 
 static void ShowContextMenu(void) {
@@ -1133,7 +1258,7 @@ static void ShowContextMenu(void) {
 
     wchar_t summary[256];
     AcquireSRWLockShared(&g_status_lock);
-    wcscpy_s(summary, 256, g_menu_summary);
+    CopyStrSafeW(summary, 256, g_menu_summary);
     ReleaseSRWLockShared(&g_status_lock);
 
     AppendMenuW(hMenu, MF_STRING | MF_GRAYED | MF_DISABLED, IDM_STATUS_SUMMARY, summary);
@@ -1142,7 +1267,6 @@ static void ShowContextMenu(void) {
     AppendMenuW(hMenu, MF_STRING | (g_topmost ? MF_CHECKED : 0), IDM_TOGGLE_TOPMOST, L"始终置顶");
     AppendMenuW(hMenu, MF_STRING | (g_clickthrough ? MF_CHECKED : 0), IDM_TOGGLE_CLICKTHROUGH, L"鼠标穿透");
 
-    /* Scale submenu */
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_075, L"0.75×");
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_100, L"1.0×");
     AppendMenuW(hScale, MF_STRING, IDM_SCALE_125, L"1.25×");
@@ -1157,7 +1281,6 @@ static void ShowContextMenu(void) {
     CheckMenuRadioItem(hScale, IDM_SCALE_075, IDM_SCALE_200, scaleCheck, MF_BYCOMMAND);
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hScale, L"缩放倍率");
 
-    /* State preview submenu */
     AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_AUTO, L"恢复自动");
     AppendMenuW(hPreview, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hPreview, MF_STRING, IDM_PREVIEW_IDLE, L"发呆");
@@ -1211,12 +1334,8 @@ static void ShowContextMenu(void) {
         case IDM_PREVIEW_TYPING:   g_preview_state = PET_STATE_TYPING; RecomputeState(); break;
         case IDM_PREVIEW_HAPPY:    g_preview_state = PET_STATE_HAPPY; RecomputeState(); break;
         case IDM_PREVIEW_SLEEPING: g_preview_state = PET_STATE_SLEEPING; RecomputeState(); break;
-        case IDM_TOGGLE_AUTORUN:
-            ToggleAutorun();
-            break;
-        case IDM_EXIT:
-            DestroyWindow(g_hwnd);
-            break;
+        case IDM_TOGGLE_AUTORUN:   ToggleAutorun(); break;
+        case IDM_EXIT:             DestroyWindow(g_hwnd); break;
     }
 }
 
@@ -1250,9 +1369,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 GetCursorPos(&pt);
                 int dx = pt.x - g_drag_start_cursor.x;
                 int dy = pt.y - g_drag_start_cursor.y;
-                if (!g_dragging && (dx * dx + dy * dy >= 25)) {
-                    g_dragging = true;
-                }
+                if (!g_dragging && (dx * dx + dy * dy >= 25)) g_dragging = true;
                 if (g_dragging) {
                     g_win_x = g_drag_start_win_x + dx;
                     g_win_y = g_drag_start_win_y + dy;
@@ -1302,8 +1419,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (wParam == TIMER_ANIM) {
                 KillTimer(hwnd, TIMER_ANIM);
                 if (g_visible) {
-                    const PetAnim *anim = &g_pet_anims[g_cur_state];
-                    g_frame_idx = (uint16_t)((g_frame_idx + 1) % anim->frame_count);
+                    g_frame_idx = (uint16_t)((g_frame_idx + 1) % g_pet_frame_counts[g_cur_state]);
                     RenderCurrentFrame();
                     ScheduleAnimTimer();
                 }
@@ -1374,13 +1490,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 /* ============================================================================
- * Entry Point
+ * Zero-CRT Entry Point
  * ============================================================================ */
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
-    (void)hPrevInstance; (void)lpCmdLine; (void)nCmdShow;
-    g_hInst = hInstance;
-
+void RawEntry(void) {
+    HINSTANCE hInstance = GetModuleHandleW(NULL);
     EnablePerMonitorDpiV2();
 
     HANDLE hMutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
@@ -1388,7 +1502,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         HWND existing = FindWindowW(WND_CLASS_NAME, NULL);
         if (existing) PostMessageW(existing, WM_APP_SHOW, 0, 0);
         if (hMutex) CloseHandle(hMutex);
-        return 0;
+        ExitProcess(0);
     }
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_WIN95_CLASSES };
@@ -1397,13 +1511,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     InitPaths();
     LoadConfig();
 
-    /* Unpack pixel pool once at startup */
-    g_pixel_pool = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, PET_PIXELS_RAW_SIZE);
-    if (!g_pixel_pool) {
+    if (!UnpackAssetBlob()) {
+        if (g_asset_blob) HeapFree(GetProcessHeap(), 0, g_asset_blob);
         if (hMutex) CloseHandle(hMutex);
-        return 1;
+        ExitProcess(1);
     }
-    LzssDecompress(g_pet_pixels_comp, PET_PIXELS_COMP_SIZE, g_pixel_pool, PET_PIXELS_RAW_SIZE);
 
     g_appIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON),
                                   IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
@@ -1414,16 +1526,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
     wc.cbSize        = sizeof(wc);
-    wc.style         = 0;
     wc.lpfnWndProc   = WndProc;
     wc.hInstance     = hInstance;
     wc.hIcon         = g_appIcon;
     wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
     wc.lpszClassName = WND_CLASS_NAME;
     if (!RegisterClassExW(&wc)) {
-        HeapFree(GetProcessHeap(), 0, g_pixel_pool);
+        HeapFree(GetProcessHeap(), 0, g_asset_blob);
         if (hMutex) CloseHandle(hMutex);
-        return 1;
+        ExitProcess(1);
     }
 
     g_dpi = QueryWindowDpi(NULL);
@@ -1446,12 +1557,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                              NULL, NULL, hInstance, NULL);
     if (!g_hwnd) {
         FreeSurface();
-        HeapFree(GetProcessHeap(), 0, g_pixel_pool);
+        HeapFree(GetProcessHeap(), 0, g_asset_blob);
         if (hMutex) CloseHandle(hMutex);
-        return 1;
+        ExitProcess(1);
     }
 
-    /* Update DPI accurately for the created window */
     UINT wDpi = QueryWindowDpi(g_hwnd);
     if (wDpi != g_dpi) {
         g_dpi = wDpi;
@@ -1459,7 +1569,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         ClampToMonitor(&g_win_x, &g_win_y, g_buf_w, g_buf_h);
     }
 
-    /* Create native non-activating tracking tooltip */
     g_tooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                                 TOOLTIPS_CLASSW, NULL,
                                 WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
@@ -1484,17 +1593,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     RenderCurrentFrame();
     ScheduleAnimTimer();
 
-    /* Start background Winsock2 listener on 127.0.0.1:<port> */
     g_server_thread = CreateThread(NULL, 64 * 1024, ServerThreadProc, NULL, 0, NULL);
 
-    /* Event-driven message loop (0% CPU when idle/hidden) */
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
 
-    /* Clean shutdown of listener thread */
     InterlockedExchange(&g_stop_server, 1);
     if (g_listen_sock != INVALID_SOCKET) {
         closesocket(g_listen_sock);
@@ -1507,8 +1613,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     }
 
     FreeSurface();
-    if (g_x_lut) free(g_x_lut);
-    if (g_pixel_pool) HeapFree(GetProcessHeap(), 0, g_pixel_pool);
+    if (g_x_lut) HeapFree(GetProcessHeap(), 0, g_x_lut);
+    if (g_asset_blob) HeapFree(GetProcessHeap(), 0, g_asset_blob);
     if (hMutex) CloseHandle(hMutex);
-    return 0;
+    ExitProcess(0);
 }

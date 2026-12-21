@@ -1,6 +1,6 @@
 /*
- * hachimi-hook.exe - Ultra-fast silent Win32 hook client for Antigravity
- * Compiled with /SUBSYSTEM:WINDOWS (zero console window flash).
+ * hachimi-hook.exe - Ultra-fast silent zero-CRT Win32 hook client
+ * Compiled with /SUBSYSTEM:WINDOWS /NODEFAULTLIB (zero console flash, zero CRT DLLs).
  *
  * Reads hook JSON from stdin (if piped/file), extracts top-level event fields,
  * sends compact single-line JSON to 127.0.0.1:47832 with strict 150ms timeout,
@@ -14,18 +14,47 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <intrin.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 
-#pragma comment(lib, "ws2_32.lib")
+#pragma function(memset, memcpy)
+void *memset(void *dst, int val, size_t n) {
+    __stosb((unsigned char *)dst, (unsigned char)val, n);
+    return dst;
+}
+void *memcpy(void *dst, const void *src, size_t n) {
+    __movsb((unsigned char *)dst, (const unsigned char *)src, n);
+    return dst;
+}
 
 #define MAX_STDIN_BYTES  65536
 #define MAX_OUT_BYTES    1024
 #define TIMEOUT_MS       150
 
-static void WriteOkAndExit(void) {
+static size_t StrLenA(const char *s) {
+    size_t n = 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+static bool MemEq(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
+static int ParseIntA(const char *s) {
+    int v = 0;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        ++s;
+    }
+    return v;
+}
+
+static void WriteOk(void) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     if (hOut != NULL && hOut != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
@@ -52,7 +81,7 @@ static size_t ReadStdinIfAvailable(char *buf, size_t cap) {
 }
 
 static bool ExtractTopLevelJsonString(const char *json, size_t len, const char *key, char *out, size_t out_cap) {
-    size_t klen = strlen(key);
+    size_t klen = StrLenA(key);
     size_t i = 0;
     int depth = 0;
     bool inStr = false;
@@ -85,7 +114,7 @@ static bool ExtractTopLevelJsonString(const char *json, size_t len, const char *
             if (i < len && json[i] == ':') {
                 ++i;
                 while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
-                if ((kend - kstart == klen) && memcmp(json + kstart, key, klen) == 0 &&
+                if ((kend - kstart == klen) && MemEq(json + kstart, key, klen) &&
                     i < len && json[i] == '"') {
                     ++i;
                     size_t o = 0;
@@ -95,9 +124,7 @@ static bool ExtractTopLevelJsonString(const char *json, size_t len, const char *
                         if (ves) {
                             ves = false;
                             if (o + 1 < out_cap) {
-                                if (vc == 'n') out[o++] = ' ';
-                                else if (vc == 'r') out[o++] = ' ';
-                                else if (vc == 't') out[o++] = ' ';
+                                if (vc == 'n' || vc == 'r' || vc == 't') out[o++] = ' ';
                                 else out[o++] = vc;
                             }
                         } else if (vc == '\\') {
@@ -120,6 +147,11 @@ static bool ExtractTopLevelJsonString(const char *json, size_t len, const char *
     return false;
 }
 
+static size_t AppendRawA(char *dst, size_t cap, size_t pos, const char *s) {
+    while (*s && pos + 1 < cap) dst[pos++] = *s++;
+    return pos;
+}
+
 static size_t AppendJsonEscaped(char *dst, size_t cap, size_t pos, const char *s) {
     while (*s && pos + 2 < cap) {
         unsigned char c = (unsigned char)*s++;
@@ -139,7 +171,7 @@ static size_t AppendJsonEscaped(char *dst, size_t cap, size_t pos, const char *s
 static void GetEnvUtf8(const char *name, char *out, size_t cap, const char *defval) {
     DWORD n = GetEnvironmentVariableA(name, out, (DWORD)cap);
     if (n == 0 || n >= cap) {
-        size_t dl = strlen(defval);
+        size_t dl = StrLenA(defval);
         if (dl >= cap) dl = cap - 1;
         memcpy(out, defval, dl);
         out[dl] = '\0';
@@ -175,9 +207,7 @@ static void SendHookPayload(const char *host, int port, const char *payload, siz
         FD_ZERO(&efds);
         FD_SET(s, &wfds);
         FD_SET(s, &efds);
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = TIMEOUT_MS * 1000;
+        struct timeval tv = { 0, TIMEOUT_MS * 1000 };
         if (select(0, NULL, &wfds, &efds, &tv) > 0 && FD_ISSET(s, &wfds)) {
             int err = 0;
             int elen = sizeof(err);
@@ -211,19 +241,17 @@ static void SendHookPayload(const char *host, int port, const char *payload, siz
     WSACleanup();
 }
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
-    (void)hInstance; (void)hPrevInstance; (void)lpCmdLine; (void)nCmdShow;
-
+void RawEntry(void) {
     char *inBuf = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MAX_STDIN_BYTES);
     if (inBuf) {
         size_t inLen = ReadStdinIfAvailable(inBuf, MAX_STDIN_BYTES);
         if (inLen > 0) {
-            char evt[48]    = {0};
-            char cid[128]   = {0};
-            char reason[64] = {0};
-            char host[64]   = {0};
-            char portStr[16]= {0};
-            char src[48]    = {0};
+            char evt[48]     = {0};
+            char cid[128]    = {0};
+            char reason[64]  = {0};
+            char host[64]    = {0};
+            char portStr[16] = {0};
+            char src[48]     = {0};
 
             if (!ExtractTopLevelJsonString(inBuf, inLen, "hookEventName", evt, sizeof(evt))) {
                 ExtractTopLevelJsonString(inBuf, inLen, "event", evt, sizeof(evt));
@@ -239,26 +267,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
                 GetEnvUtf8("HACHIMI_HOST", host, sizeof(host), "127.0.0.1");
                 GetEnvUtf8("HACHIMI_PORT", portStr, sizeof(portStr), "47832");
                 GetEnvUtf8("HACHIMI_SRC", src, sizeof(src), "win");
-                int port = atoi(portStr);
+                int port = ParseIntA(portStr);
                 if (port <= 0 || port > 65535) port = 47832;
 
                 char out[MAX_OUT_BYTES];
                 size_t p = 0;
-                const char *s1 = "{\"event\":\"";
-                const char *s2 = "\",\"cid\":\"";
-                const char *s3 = "\",\"reason\":\"";
-                const char *s4 = "\",\"src\":\"";
-                const char *s5 = "\"}\n";
-
-                memcpy(out + p, s1, strlen(s1)); p += strlen(s1);
+                p = AppendRawA(out, MAX_OUT_BYTES, p, "{\"event\":\"");
                 p = AppendJsonEscaped(out, MAX_OUT_BYTES - 32, p, evt);
-                memcpy(out + p, s2, strlen(s2)); p += strlen(s2);
+                p = AppendRawA(out, MAX_OUT_BYTES, p, "\",\"cid\":\"");
                 p = AppendJsonEscaped(out, MAX_OUT_BYTES - 24, p, cid);
-                memcpy(out + p, s3, strlen(s3)); p += strlen(s3);
+                p = AppendRawA(out, MAX_OUT_BYTES, p, "\",\"reason\":\"");
                 p = AppendJsonEscaped(out, MAX_OUT_BYTES - 16, p, reason);
-                memcpy(out + p, s4, strlen(s4)); p += strlen(s4);
+                p = AppendRawA(out, MAX_OUT_BYTES, p, "\",\"src\":\"");
                 p = AppendJsonEscaped(out, MAX_OUT_BYTES - 4, p, src);
-                memcpy(out + p, s5, strlen(s5)); p += strlen(s5);
+                p = AppendRawA(out, MAX_OUT_BYTES, p, "\"}\n");
 
                 SendHookPayload(host, port, out, p);
             }
@@ -266,6 +288,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         HeapFree(GetProcessHeap(), 0, inBuf);
     }
 
-    WriteOkAndExit();
-    return 0;
+    WriteOk();
+    ExitProcess(0);
 }

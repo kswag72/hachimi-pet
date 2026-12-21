@@ -4,10 +4,10 @@
 
 ## 特性概览
 
-- **纯 Win32 C 原生编译**：无 Electron / Qt / .NET / WebView2 / `gdiplus.dll` / Python 运行时依赖。
-  - `hachimi-deskpet.exe`：约 92.5 KB，Private Bytes ≈ 2.2 MB，待机/隐藏 CPU ≈ 0%。
-  - `hachimi-hook.exe`：约 13.0 KB，`/SUBSYSTEM:WINDOWS`，无黑框闪现，150 ms 超时静默 fail-open。
-- **像素级无损烘焙**：`tools/bake_assets.py` 拉取并校验 5 张动态 WebP（2×2 精确像素网格、二值 Alpha），对齐脚底锚点至 `132×140` 舞台 `(64, 140)`，无损降采样至 `66×70` 调色板索引池 + LZSS 压缩编入 `src/pet_assets.h`（编译期生成，运行期零外部图片解码）。
+- **零 CRT 纯 Win32 C 原生编译（`/NODEFAULTLIB`）**：无 `VCRUNTIME140.dll` / UCRT、无 Electron / Qt / .NET / WebView2 / `gdiplus.dll` / Python 运行时依赖。
+  - `hachimi-deskpet.exe`：**36.5 KB**（`37,376 B`），Private Bytes ≈ 2.7 MB，待机/隐藏 CPU ≈ 0%。
+  - `hachimi-hook.exe`：**5.5 KB**（`5,632 B`），仅依赖 `WS2_32.dll` + `KERNEL32.dll`，`/SUBSYSTEM:WINDOWS`，无黑框闪现，150 ms 超时静默 fail-open。
+- **像素级无损烘焙**：`tools/bake_assets.py` 拉取并校验 5 张动态 WebP（2×2 精确像素网格、二值 Alpha），对齐脚底锚点至 `132×140` 舞台 `(64, 140)`，无损降采样至 `66×70` 调色板索引池，将调色板 + 帧表 + 像素池打包为单个 Windows 原生 **LZMS** 压缩块（`382,656 B → 11,932 B`，压缩率 `3.1%`）编入 `src/pet_assets.h`；启动时动态加载 `cabinet.dll` 单次解压后立即 `FreeLibrary`。
 - **高分屏锐利与零抢焦点**：`PER_MONITOR_AWARE_V2` + 预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，`WM_MOUSEACTIVATE -> MA_NOACTIVATE`。
 - **交互**：
   - 左键拖动（≥ 5px）：移动并保存位置至 `hachimi-deskpet.ini`

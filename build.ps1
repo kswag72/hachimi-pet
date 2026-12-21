@@ -81,24 +81,24 @@ $ResFile = Join-Path $BuildDir 'hachimi-deskpet.res'
 & rc.exe /nologo /fo $ResFile (Join-Path $Root 'src\hachimi-deskpet.rc')
 if ($LASTEXITCODE -ne 0) { throw "rc.exe failed with exit code $LASTEXITCODE" }
 
-# 5. Compile hachimi-deskpet.exe
+# 5. Compile hachimi-deskpet.exe (zero-CRT /NODEFAULTLIB)
 Write-Host "[cl] compiling hachimi-deskpet.exe"
-$CommonFlags = @('/nologo', '/W3', '/O1', '/Os', '/GL', '/MD', '/GS-', '/DUNICODE', '/D_UNICODE', '/DWIN32_LEAN_AND_MEAN', '/utf-8')
-$LinkFlags   = @('/NOLOGO', '/LTCG', '/OPT:REF', '/OPT:ICF', '/SUBSYSTEM:WINDOWS', '/INCREMENTAL:NO', '/MANIFEST:NO')
+$CommonFlags = @('/nologo', '/W3', '/O1', '/Os', '/GS-', '/Gs65536', '/Oi', '/DUNICODE', '/D_UNICODE', '/DWIN32_LEAN_AND_MEAN', '/utf-8')
+$LinkFlags   = @('/NOLOGO', '/NODEFAULTLIB', '/OPT:REF', '/OPT:ICF', '/DEBUG:NONE', '/SUBSYSTEM:WINDOWS', '/INCREMENTAL:NO', '/MANIFEST:NO', '/ENTRY:RawEntry')
 
 $PetOut = Join-Path $Root 'hachimi-deskpet.exe'
 $PetObj = Join-Path $BuildDir 'hachimi-deskpet.obj'
 & cl.exe @CommonFlags "/Fo$PetObj" "/Fe$PetOut" (Join-Path $Root 'src\hachimi-deskpet.c') $ResFile `
-    /link @LinkFlags /ENTRY:wWinMainCRTStartup `
+    /link @LinkFlags `
     user32.lib gdi32.lib shell32.lib comctl32.lib ws2_32.lib advapi32.lib kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw "hachimi-deskpet.exe build failed with exit code $LASTEXITCODE" }
 
-# 6. Compile hachimi-hook.exe
+# 6. Compile hachimi-hook.exe (zero-CRT /NODEFAULTLIB)
 Write-Host "[cl] compiling hachimi-hook.exe"
 $HookOut = Join-Path $Root 'hachimi-hook.exe'
 $HookObj = Join-Path $BuildDir 'hachimi-hook.obj'
 & cl.exe @CommonFlags "/Fo$HookObj" "/Fe$HookOut" (Join-Path $Root 'src\hachimi-hook.c') `
-    /link @LinkFlags /ENTRY:wWinMainCRTStartup `
+    /link @LinkFlags `
     ws2_32.lib kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw "hachimi-hook.exe build failed with exit code $LASTEXITCODE" }
 

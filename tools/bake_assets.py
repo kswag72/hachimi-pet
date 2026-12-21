@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
 Bake the 5 Hachimi animated WebP sprites into a compact, zero-runtime-dep
-C header (src/pet_assets.h) with per-state 256-entry premultiplied BGRA
-palettes, cropped bounding boxes, deduplicated 1-byte/pixel frame pool,
-and byte-aligned LZSS compression (self-verified).
+C header (src/pet_assets.h) packing palettes, frame tables, and the
+deduplicated 1-byte/pixel pool into a single Windows native LZMS-compressed
+blob (unpacked once at startup via cabinet.dll, then FreeLibrary).
 Also generates assets/tray.ico (16x16 + 32x32) and plugin/assets/logo.png (128x128).
 """
 
-import io
-import os
+import ctypes
 import struct
-import sys
 import urllib.request
 from pathlib import Path
 from PIL import Image, ImageSequence
@@ -29,6 +27,8 @@ ANCHOR_Y = 140
 NATIVE_SCALE = 2
 NATIVE_W = STAGE_W // NATIVE_SCALE   # 66
 NATIVE_H = STAGE_H // NATIVE_SCALE   # 70
+
+COMPRESS_ALGORITHM_LZMS = 5
 
 STATES = [
     ("idle",     "01_idle.webp",     36),
@@ -76,7 +76,6 @@ def premul_bgra(r: int, g: int, b: int, a: int) -> int:
 
 
 def build_state_palette(frames_rgba: list[Image.Image]) -> tuple[list[int], dict[tuple[int, int, int, int], int]]:
-    # Collect all non-transparent pixels to build palette[1..N], palette[0] = transparent.
     opaque_pixels: list[tuple[int, int, int, int]] = []
     unique_opaque: dict[tuple[int, int, int, int], None] = {}
     for fr in frames_rgba:
@@ -90,7 +89,6 @@ def build_state_palette(frames_rgba: list[Image.Image]) -> tuple[list[int], dict
     if len(unique_opaque) <= 255:
         palette_rgba.extend(unique_opaque.keys())
     else:
-        # Pack opaque pixels into a strip image for Pillow FASTOCTREE quantization
         n = len(opaque_pixels)
         sw = 256
         sh = (n + sw - 1) // sw
@@ -108,7 +106,6 @@ def build_state_palette(frames_rgba: list[Image.Image]) -> tuple[list[int], dict
                 continue
             palette_rgba.append((r, g, b, a))
 
-    # Pad palette to 256 entries
     while len(palette_rgba) < 256:
         palette_rgba.append((0, 0, 0, 0))
 
@@ -119,7 +116,6 @@ def build_state_palette(frames_rgba: list[Image.Image]) -> tuple[list[int], dict
 
     palette_u32 = [premul_bgra(*c) for c in palette_rgba]
 
-    # Map every unique opaque pixel to its nearest palette entry in 1..active_count-1
     lut: dict[tuple[int, int, int, int], int] = {}
     pal_entries = palette_rgba[1:active_count]
     for c in unique_opaque.keys():
@@ -142,105 +138,35 @@ def build_state_palette(frames_rgba: list[Image.Image]) -> tuple[list[int], dict
     return palette_u32, lut
 
 
-def lzss_compress(data: bytes) -> bytes:
-    """
-    Byte-aligned LZSS:
-      Block = 1 flag byte + 8 tokens (LSB-first).
-      bit 0: 1 literal byte
-      bit 1: uint16_t LE token = ((dist - 1) << 4) | (len - 3)
-             dist in [1..4096], len in [3..18]
-    """
-    n = len(data)
-    out = bytearray()
-    window = 4096
-    min_len = 3
-    max_len = 18
+def cabinet_lzms_compress(data: bytes) -> bytes:
+    cab = ctypes.WinDLL("cabinet.dll")
+    h_comp = ctypes.c_void_p()
+    if not cab.CreateCompressor(COMPRESS_ALGORITHM_LZMS, None, ctypes.byref(h_comp)):
+        raise RuntimeError("cabinet.dll CreateCompressor(LZMS) failed")
+    try:
+        need = ctypes.c_size_t(0)
+        cab.Compress(h_comp, data, len(data), None, 0, ctypes.byref(need))
+        out_buf = (ctypes.c_ubyte * need.value)()
+        out_sz = ctypes.c_size_t(0)
+        if not cab.Compress(h_comp, data, len(data), out_buf, need.value, ctypes.byref(out_sz)):
+            raise RuntimeError("cabinet.dll Compress(LZMS) failed")
+        comp = bytes(out_buf[: out_sz.value])
+    finally:
+        cab.CloseCompressor(h_comp)
 
-    # Hash-chain index on 3-byte sequences
-    head: dict[bytes, list[int]] = {}
-    pos = 0
-    while pos < n:
-        flag_pos = len(out)
-        out.append(0)
-        flags = 0
-        for bit in range(8):
-            if pos >= n:
-                break
-            best_len = 0
-            best_dist = 0
-            if pos + min_len <= n:
-                key = data[pos : pos + 3]
-                cands = head.get(key)
-                if cands:
-                    limit = max(0, pos - window)
-                    # Check most recent up to 48 candidates
-                    checked = 0
-                    for idx in range(len(cands) - 1, -1, -1):
-                        cand = cands[idx]
-                        if cand < limit:
-                            break
-                        ml = 0
-                        max_m = min(max_len, n - pos)
-                        while ml < max_m and data[cand + ml] == data[pos + ml]:
-                            ml += 1
-                        if ml > best_len:
-                            best_len = ml
-                            best_dist = pos - cand
-                            if best_len == max_len:
-                                break
-                        checked += 1
-                        if checked >= 48:
-                            break
-
-            if best_len >= min_len:
-                flags |= 1 << bit
-                tok = ((best_dist - 1) << 4) | (best_len - 3)
-                out.append(tok & 0xFF)
-                out.append((tok >> 8) & 0xFF)
-                for k in range(best_len):
-                    p = pos + k
-                    if p + 3 <= n:
-                        hk = data[p : p + 3]
-                        lst = head.setdefault(hk, [])
-                        lst.append(p)
-                        if len(lst) > 96:
-                            del lst[:32]
-                pos += best_len
-            else:
-                out.append(data[pos])
-                if pos + 3 <= n:
-                    hk = data[pos : pos + 3]
-                    lst = head.setdefault(hk, [])
-                    lst.append(pos)
-                    if len(lst) > 96:
-                        del lst[:32]
-                pos += 1
-        out[flag_pos] = flags
-    return bytes(out)
-
-
-def lzss_decompress(comp: bytes, raw_size: int) -> bytes:
-    out = bytearray()
-    i = 0
-    n = len(comp)
-    while len(out) < raw_size and i < n:
-        flags = comp[i]
-        i += 1
-        for bit in range(8):
-            if len(out) >= raw_size:
-                break
-            if flags & (1 << bit):
-                tok = comp[i] | (comp[i + 1] << 8)
-                i += 2
-                dist = (tok >> 4) + 1
-                length = (tok & 0x0F) + 3
-                start = len(out) - dist
-                for k in range(length):
-                    out.append(out[start + k])
-            else:
-                out.append(comp[i])
-                i += 1
-    return bytes(out)
+    # Round-trip verify with Decompress
+    h_dec = ctypes.c_void_p()
+    if not cab.CreateDecompressor(COMPRESS_ALGORITHM_LZMS, None, ctypes.byref(h_dec)):
+        raise RuntimeError("cabinet.dll CreateDecompressor(LZMS) failed")
+    try:
+        dec_buf = (ctypes.c_ubyte * len(data))()
+        dec_sz = ctypes.c_size_t(0)
+        if not cab.Decompress(h_dec, comp, len(comp), dec_buf, len(data), ctypes.byref(dec_sz)):
+            raise RuntimeError("cabinet.dll Decompress(LZMS) failed")
+        assert bytes(dec_buf[: dec_sz.value]) == data, "LZMS round-trip verification failed!"
+    finally:
+        cab.CloseDecompressor(h_dec)
+    return comp
 
 
 def make_square_icon(img: Image.Image, size: int, margin_frac: float = 0.0) -> Image.Image:
@@ -258,14 +184,12 @@ def make_square_icon(img: Image.Image, size: int, margin_frac: float = 0.0) -> I
 
 
 def write_icons(idle_frame0_half: Image.Image) -> None:
-    # Multi-size tray ICO (16x16 + 32x32)
     ico_path = ASSETS_DIR / "tray.ico"
     img32 = make_square_icon(idle_frame0_half, 32, 0.04)
     img16 = make_square_icon(idle_frame0_half, 16, 0.0)
     img32.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32)], append_images=[img16])
     print(f"[icon] wrote {ico_path} ({ico_path.stat().st_size} bytes)")
 
-    # Plugin logo PNG (128x128 with ~10% transparent margin)
     PLUGIN_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     logo_path = PLUGIN_ASSETS_DIR / "logo.png"
     logo = make_square_icon(idle_frame0_half, 128, 0.10)
@@ -278,12 +202,13 @@ def main() -> None:
     SRC_DIR.mkdir(parents=True, exist_ok=True)
 
     palettes: list[list[int]] = []
-    all_state_frames: list[list[tuple[int, int, int, int, int, int]]] = []
+    flat_frames: list[tuple[int, int, int, int, int, int]] = []
+    frame_starts: list[int] = []
+    frame_counts: list[int] = []
     raw_pool = bytearray()
     dedup_map: dict[tuple[int, int, int, bytes], int] = {}
     idle_frame0_half: Image.Image | None = None
 
-    total_frames = 0
     dedup_hits = 0
 
     for state_idx, (name, fname, anchor_x) in enumerate(STATES):
@@ -313,12 +238,11 @@ def main() -> None:
         dx_native = (ANCHOR_X - anchor_x) // NATIVE_SCALE
         dy_native = (STAGE_H - orig_h) // NATIVE_SCALE
 
-        state_frames: list[tuple[int, int, int, int, int, int]] = []
+        frame_starts.append(len(flat_frames))
         for half, dur in zip(half_frames, durations):
-            total_frames += 1
             bbox = half.getbbox()
             if not bbox:
-                state_frames.append((0, 0, 0, 0, 0, dur))
+                flat_frames.append((0, 0, 0, 0, 0, dur))
                 continue
             bx0, by0, bx1, by1 = bbox
             crop = half.crop(bbox)
@@ -339,26 +263,40 @@ def main() -> None:
                 offset = len(raw_pool)
                 dedup_map[key] = offset
                 raw_pool.extend(buf)
-            state_frames.append((offset, cx, cy, cw, ch, dur))
+            flat_frames.append((offset, cx, cy, cw, ch, dur))
 
-        all_state_frames.append(state_frames)
+        count = len(flat_frames) - frame_starts[-1]
+        frame_counts.append(count)
         print(
             f"[bake] {name:8s}: orig={orig_w:3d}x{orig_h:3d} anchor_x={anchor_x:2d} "
-            f"dx={dx_native:2d} dy={dy_native:2d} frames={len(state_frames):2d}"
+            f"dx={dx_native:2d} dy={dy_native:2d} frames={count:2d}"
         )
 
     assert idle_frame0_half is not None
     write_icons(idle_frame0_half)
 
-    raw_bytes = bytes(raw_pool)
-    comp_bytes = lzss_compress(raw_bytes)
-    verify = lzss_decompress(comp_bytes, len(raw_bytes))
-    assert verify == raw_bytes, "LZSS round-trip verification failed!"
+    # Pack single aligned blob: [palettes][frames][pixels]
+    pal_bytes = bytearray()
+    for pal in palettes:
+        for v in pal:
+            pal_bytes.extend(struct.pack("<I", v))
 
+    frm_bytes = bytearray()
+    for off, cx, cy, cw, ch, dur in flat_frames:
+        # Matches C struct PetFrame (12 bytes): uint32_t + 4*uint8_t + uint16_t + 2 bytes pad
+        frm_bytes.extend(struct.pack("<IBBBBH2x", off, cx, cy, cw, ch, dur))
+
+    pal_off = 0
+    frm_off = len(pal_bytes)
+    px_off = frm_off + len(frm_bytes)
+    raw_blob = bytes(pal_bytes) + bytes(frm_bytes) + bytes(raw_pool)
+
+    comp_blob = cabinet_lzms_compress(raw_blob)
     print(
-        f"[bake] total_frames={total_frames} dedup_hits={dedup_hits} "
-        f"raw_pool={len(raw_bytes)} bytes, lzss_comp={len(comp_bytes)} bytes "
-        f"({100.0 * len(comp_bytes) / max(1, len(raw_bytes)):.1f}%)"
+        f"[bake] total_frames={len(flat_frames)} dedup_hits={dedup_hits} "
+        f"palettes={len(pal_bytes)}B frames={len(frm_bytes)}B pixels={len(raw_pool)}B "
+        f"raw_blob={len(raw_blob)}B -> lzms={len(comp_blob)}B "
+        f"({100.0 * len(comp_blob) / max(1, len(raw_blob)):.1f}%)"
     )
 
     out_path = SRC_DIR / "pet_assets.h"
@@ -374,8 +312,13 @@ def main() -> None:
     lines.append(f"#define PET_NATIVE_SCALE     {NATIVE_SCALE}")
     lines.append(f"#define PET_NATIVE_W         {NATIVE_W}")
     lines.append(f"#define PET_NATIVE_H         {NATIVE_H}")
-    lines.append(f"#define PET_PIXELS_RAW_SIZE  {len(raw_bytes)}u")
-    lines.append(f"#define PET_PIXELS_COMP_SIZE {len(comp_bytes)}u")
+    lines.append(f"#define PET_TOTAL_FRAMES     {len(flat_frames)}u")
+    lines.append(f"#define PET_COMPRESS_ALGO    {COMPRESS_ALGORITHM_LZMS}u /* COMPRESS_ALGORITHM_LZMS */")
+    lines.append(f"#define PET_PALETTES_OFFSET  {pal_off}u")
+    lines.append(f"#define PET_FRAMES_OFFSET    {frm_off}u")
+    lines.append(f"#define PET_PIXELS_OFFSET    {px_off}u")
+    lines.append(f"#define PET_BLOB_RAW_SIZE    {len(raw_blob)}u")
+    lines.append(f"#define PET_BLOB_COMP_SIZE   {len(comp_blob)}u")
     lines.append("")
     lines.append("typedef enum PetAnimState {")
     for idx, (name, _fn, _ax) in enumerate(STATES):
@@ -390,50 +333,15 @@ def main() -> None:
     lines.append("    uint8_t  crop_w;")
     lines.append("    uint8_t  crop_h;")
     lines.append("    uint16_t delay_ms;")
+    lines.append("    uint16_t _pad;")
     lines.append("} PetFrame;")
     lines.append("")
-    lines.append("typedef struct PetAnim {")
-    lines.append("    const PetFrame *frames;")
-    lines.append("    uint16_t        frame_count;")
-    lines.append("    const uint32_t *palette;")
-    lines.append("} PetAnim;")
+    lines.append(f"static const uint16_t g_pet_frame_starts[{len(STATES)}] = {{ " + ", ".join(str(x) for x in frame_starts) + " };")
+    lines.append(f"static const uint16_t g_pet_frame_counts[{len(STATES)}] = {{ " + ", ".join(str(x) for x in frame_counts) + " };")
     lines.append("")
-
-    # Palettes
-    lines.append(f"static const uint32_t g_pet_palettes[{len(STATES)}][256] = {{")
-    for state_idx, (name, _fn, _ax) in enumerate(STATES):
-        lines.append(f"    /* {name} */ {{")
-        pal = palettes[state_idx]
-        for i in range(0, 256, 8):
-            chunk = ", ".join(f"0x{v:08X}u" for v in pal[i : i + 8])
-            lines.append(f"        {chunk},")
-        lines.append("    },")
-    lines.append("};")
-    lines.append("")
-
-    # Frames
-    for state_idx, (name, _fn, _ax) in enumerate(STATES):
-        frames = all_state_frames[state_idx]
-        lines.append(f"static const PetFrame g_pet_frames_{state_idx}[{len(frames)}] = {{ /* {name} */")
-        for off, cx, cy, cw, ch, dur in frames:
-            lines.append(f"    {{ {off:6d}u, {cx:2d}, {cy:2d}, {cw:2d}, {ch:2d}, {dur:3d} }},")
-        lines.append("};")
-        lines.append("")
-
-    # Anim table
-    lines.append(f"static const PetAnim g_pet_anims[{len(STATES)}] = {{")
-    for state_idx, (name, _fn, _ax) in enumerate(STATES):
-        frames = all_state_frames[state_idx]
-        lines.append(
-            f"    {{ g_pet_frames_{state_idx}, {len(frames)}, g_pet_palettes[{state_idx}] }}, /* {name} */"
-        )
-    lines.append("};")
-    lines.append("")
-
-    # Compressed pixel pool
-    lines.append(f"static const uint8_t g_pet_pixels_comp[{len(comp_bytes)}] = {{")
-    for i in range(0, len(comp_bytes), 16):
-        chunk = ", ".join(f"0x{b:02X}" for b in comp_bytes[i : i + 16])
+    lines.append(f"static const uint8_t g_pet_blob_comp[{len(comp_blob)}] = {{")
+    for i in range(0, len(comp_blob), 16):
+        chunk = ", ".join(f"0x{b:02X}" for b in comp_blob[i : i + 16])
         lines.append(f"    {chunk},")
     lines.append("};")
     lines.append("")
