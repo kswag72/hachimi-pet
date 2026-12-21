@@ -42,10 +42,10 @@ When multiple sessions are active at the same time, priority is `typing > thinki
 
 ## Agent-Assisted Deployment
 
-Open this repository in Antigravity or another terminal-capable coding agent and send:
+In Antigravity or another terminal-capable coding agent, send:
 
 ```text
-Please follow DEPLOY.md in this repository to deploy and verify hachimi-pet for me.
+Please follow DEPLOY.md in https://github.com/kswag72/hachimi-pet to deploy and verify hachimi-pet for me.
 ```
 
 ## Deployment

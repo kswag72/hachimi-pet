@@ -46,10 +46,10 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保
 
 ## 让 Agent 协助部署
 
-在 Antigravity 或其他支持终端的 Agent 中打开本仓库，直接发送：
+在 Antigravity 或其他支持终端的 Agent 中直接发送：
 
 ```text
-请参考项目中的 DEPLOY.md 帮我完成部署和验证。
+请参考 https://github.com/kswag72/hachimi-pet 中的 DEPLOY.md 帮我完成部署和验证。
 ```
 
 ## 快速部署
