@@ -1,0 +1,171 @@
+# hachimi-deskpet-win
+
+[中文](./README.md) | **English**
+
+A lightweight Hachimi pixel cat desktop pet for Windows, written in pure Win32 C. It keeps only the desktop pet and Antigravity status sync (no quota panel, context monitor, or `agy` CLI dependency), and supports Windows local, WSL2, and SSH remote Linux environments.
+
+<p align="center">
+  <img src="./assets/01_idle.gif" alt="Idle" width="120" />
+  <img src="./assets/02_thinking.gif" alt="Thinking" width="120" />
+  <img src="./assets/03_typing.gif" alt="Typing" width="120" />
+  <img src="./assets/04_happy.gif" alt="Happy" width="120" />
+  <img src="./assets/05_sleeping.gif" alt="Sleeping" width="120" />
+</p>
+
+## States
+
+Driven by Antigravity lifecycle hooks:
+
+| State | Trigger |
+| :--- | :--- |
+| Idle | Default standby state, or on `SessionStart` |
+| Thinking | On `PreInvocation` |
+| Typing | On `PreToolUse` |
+| Happy | On `Stop` with `terminationReason` = `NO_TOOL_CALL` (lasts 6 seconds) |
+| Sleeping | After 5 minutes of inactivity |
+
+When multiple sessions are active at the same time, priority is `typing > thinking > happy > idle / sleeping`. Sessions with no updates for 3 minutes are automatically pruned so a dropped SSH connection won't leave the pet stuck.
+
+## Usage
+
+- **Left-click**: plays a 0.26s squash-and-stretch bounce animation.
+- **Left-drag**: moves the pet; position is automatically saved to `hachimi-deskpet.ini` in the same directory.
+- **Hover**: shows the current state and active sources (e.g. `打字中 · win, wsl:Ubuntu, ssh:thinkbook`).
+- **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
+- **Context menu** (right-click the pet or tray icon):
+  - Current state shown in gray text at the top (read-only)
+  - Show / Hide, Always on Top, Click-Through
+  - Scale multiplier (`0.75×`, `1.0×`, `1.25×`, `1.5×`, `2.0×`, anchored at the feet)
+  - Preview all 5 states / return to auto
+  - Start with Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+  - Exit
+
+## Agent-Assisted Deployment
+
+Open this repository in Antigravity or another terminal-capable coding agent and send:
+
+```text
+Please follow DEPLOY.md in this repository to deploy and verify hachimi-deskpet-win for me.
+```
+
+## Deployment
+
+### Option 1: Prebuilt Release (recommended, no build tools required)
+
+Both executables are compiled with zero CRT dependencies — no MSVC, Windows SDK, Python, or VC++ redistributable needed:
+
+1. Download and extract `hachimi-deskpet-win-x64.zip` from GitHub Releases.
+2. Run `.\scripts\install-local.ps1` in the extracted folder to install the Windows (and WSL2) hook plugin.
+3. Run `hachimi-deskpet.exe`.
+
+> Because the executables are not code-signed, Windows SmartScreen may show a warning on first launch ("More info → Run anyway"). You can also build from source below.
+
+### Option 2: Offline Build from Source
+
+Requirements:
+- MSVC 2022 (BuildTools or Visual Studio) + Windows SDK `10.0.22621.0`
+- Python 3 + Pillow (build time only, used to bake `assets/*.gif` into `src/pet_assets.h`)
+
+The repository includes all 5 animated GIF sprites, so you can build offline, install the local plugins, and launch in one command:
+
+```powershell
+.\build.ps1 -Install -Run
+```
+
+Or step by step:
+
+```powershell
+# 1. Build (add -SkipBake when only editing C source)
+.\build.ps1
+
+# 2. Install local Antigravity plugins (Windows + WSL2 Ubuntu)
+#    Optional flags: -WslDistro <name> / -SkipWsl
+.\scripts\install-local.ps1
+
+# 3. Launch the pet
+.\hachimi-deskpet.exe
+```
+
+Plugin install paths:
+- Windows: `%USERPROFILE%\.gemini\config\plugins\hachimi-deskpet\`
+- WSL2: `~/.gemini/config/plugins/hachimi-deskpet/` (direct connection to host `127.0.0.1:47832` requires `networkingMode=mirrored` in `.wslconfig`)
+
+### SSH Remote Linux Setup
+
+```powershell
+.\scripts\deploy-remote.ps1 <ssh-host>
+```
+
+Then add reverse port forwarding under the matching `Host` entry in `~/.ssh/config` (or pass `-ConfigureSshConfig` to let the script add it):
+
+```sshconfig
+Host <ssh-host>
+    RemoteForward 127.0.0.1:47832 127.0.0.1:47832
+    ExitOnForwardFailure no
+```
+
+Reconnect SSH for it to take effect. All hook clients enforce a 150 ms connect/send timeout and always output `{}` with exit code `0`, so Antigravity is never blocked even if the deskpet is closed or unreachable.
+
+## Configuration
+
+Settings are stored in `hachimi-deskpet.ini` next to `hachimi-deskpet.exe`:
+
+```ini
+[Settings]
+X=2388
+Y=1220
+Scale=1.00
+AlwaysOnTop=1
+ClickThrough=0
+Port=47832
+IdleToSleepTimeout=300
+StaleSessionTimeout=180
+```
+
+- Set `HACHIMI_PORT` to override the listener port. Hook clients also accept `HACHIMI_HOST`, `HACHIMI_PORT`, and `HACHIMI_SRC`.
+- `GET http://127.0.0.1:47832/status` returns the current state as JSON for quick debugging.
+
+## Implementation Notes
+
+- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~36.5 KB) depends only on 7 Windows system DLLs, and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
+- Uses a single 32-bit premultiplied BGRA `CreateDIBSection`, nearest-neighbor scaling, `UpdateLayeredWindow`, and `PER_MONITOR_AWARE_V2` DPI awareness.
+- At build time, the 5 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~11.9 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
+
+## Project Structure
+
+```text
+.
+├── .github/workflows/release.yml
+├── build.ps1
+├── DEPLOY.md
+├── LICENSE
+├── README.md
+├── README.en.md
+├── assets/
+│   ├── 01_idle.gif
+│   ├── 02_thinking.gif
+│   ├── 03_typing.gif
+│   ├── 04_happy.gif
+│   └── 05_sleeping.gif
+├── src/
+│   ├── hachimi-deskpet.c
+│   ├── hachimi-hook.c
+│   └── hachimi-deskpet.rc
+├── tools/
+│   └── bake_assets.py
+├── plugin/
+│   ├── plugin.json
+│   ├── hooks.win.json
+│   ├── hooks.linux.json
+│   ├── hachimi-hook.sh
+│   └── assets/logo.png
+└── scripts/
+    ├── install-local.ps1
+    └── deploy-remote.ps1
+```
+
+## Credits & License
+
+- **License**: Source code is licensed under the [GNU General Public License v3.0](./LICENSE), matching the reference repository.
+- **Reference**: State machine, interaction design, and foot-anchor alignment rules are based on [Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet) (GPL-3.0).
+- **Asset Notice**: The 5 animated cat GIFs in `assets/` are converted from the WebP sprites in [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) (earliest found source: [@ShuhengWen on X](https://x.com/ShuhengWen/status/2134706890810782071)). Copyright remains with the original creators; these assets are **excluded from the GPL-3.0 license** and included for personal, non-commercial use only. Contact to remove if there are any copyright concerns.

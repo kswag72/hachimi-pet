@@ -1,5 +1,7 @@
 # hachimi-deskpet-win
 
+**中文** | [English](./README.en.md)
+
 Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，只保留桌宠本体和 Antigravity 状态同步，支持 Windows 本地、WSL2 和 SSH 远程 Linux。
 
 <p align="center">
@@ -138,6 +140,8 @@ StaleSessionTimeout=180
 ├── build.ps1
 ├── DEPLOY.md
 ├── LICENSE
+├── README.md
+├── README.en.md
 ├── assets/
 │   ├── 01_idle.gif
 │   ├── 02_thinking.gif

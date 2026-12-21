@@ -40,7 +40,7 @@ jobs:
         run: |
           $stage = Join-Path $PWD 'dist\hachimi-deskpet-win-x64'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item 'hachimi-deskpet.exe', 'hachimi-hook.exe', 'LICENSE', 'README.md', 'DEPLOY.md' $stage
+          Copy-Item 'hachimi-deskpet.exe', 'hachimi-hook.exe', 'LICENSE', 'README.md', 'README.en.md', 'DEPLOY.md' $stage
           Copy-Item -Recurse 'plugin'  (Join-Path $stage 'plugin')
           Copy-Item -Recurse 'scripts' (Join-Path $stage 'scripts')
 
