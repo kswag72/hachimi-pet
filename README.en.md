@@ -29,12 +29,12 @@ Driven by Antigravity lifecycle hooks:
 | Happy | On `Stop` with `terminationReason` = `NO_TOOL_CALL` (lasts 6 seconds) |
 | Sleeping | After 5 minutes of inactivity |
 
-When multiple sessions are active at the same time, priority is `typing > thinking > happy > idle / sleeping`. Sessions with no updates for 3 minutes are automatically pruned so a dropped SSH connection won't leave the pet stuck.
+When multiple sessions are active at the same time, priority is `typing > thinking > happy > idle / sleeping`. A minimum `650 ms` dwell time (`MinStateHoldMs`) holds automatic transitions so brief tool calls don't flash for a single frame. Sessions with no updates for 3 minutes are automatically pruned so a dropped SSH connection won't leave the pet stuck.
 
 ## Usage
 
 - **Left-click**: plays a 0.26s squash-and-stretch bounce animation.
-- **Left-drag (pick up & drop)**: smoothly glides the cat so its scruff aligns to the cursor (triangular outward cat ears, dangling swinging legs, downward-looking eyes, drooping tail) with an adaptive landing-spot indicator (soft dark shadow on light backgrounds, soft pale-lavender glow on dark backgrounds). By default, lifting vertically snaps back to its exact original spot, while moving to a new position lands with a cushioned limb-retraction bounce and zero downward drift. Enable **Gravity Drop to Bottom** in the context menu (`GravityDrop=1`) to drop to the taskbar edge.
+- **Left-drag (pick up & drop)**: smoothly glides the cat so its scruff aligns to the cursor (triangular outward cat ears, dangling swinging legs, downward-looking eyes, drooping tail) with an adaptive landing-spot indicator (soft dark shadow on light backgrounds, soft pale-lavender glow on dark backgrounds). By default, lifting vertically within `30 px` horizontally snaps back to its exact original spot; dragging beyond `30 px` unlocks the snap latch and lands in place with a cushioned limb-retraction bounce and zero downward drift. Enable **Gravity Drop to Bottom** in the context menu (`GravityDrop=1`) to drop to the taskbar edge.
 - **Hover**: shows the current state and active sources (e.g. `打字中 · win, wsl:Ubuntu, ssh:thinkbook`).
 - **Tray icon left-click**: toggles show/hide (animation timer stops completely when hidden).
 - **Context menu** (right-click the pet or tray icon):
@@ -71,7 +71,7 @@ Requirements:
 - MSVC 2022 (BuildTools or Visual Studio) + Windows SDK `10.0.22621.0`
 - Python 3 + Pillow (build time only, used to bake `assets/*.gif` into `src/pet_assets.h`)
 
-The repository includes all 5 animated GIF sprites, so you can build offline, install the local plugins, and launch in one command:
+The repository includes all 7 animated GIF sprites, so you can build offline, install the local plugins, and launch in one command:
 
 ```powershell
 .\build.ps1 -Install -Run
@@ -134,9 +134,9 @@ MinStateHoldMs=650
 
 ## Implementation Notes
 
-- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~36.5 KB) depends only on 7 Windows system DLLs, and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
+- Pure Win32 C linked with `/NODEFAULTLIB`: `hachimi-deskpet.exe` (~42.5 KB) depends only on 7 Windows system DLLs, and `hachimi-hook.exe` (~5.5 KB) depends only on `KERNEL32.dll` and `WS2_32.dll`.
 - Uses a single 32-bit premultiplied BGRA `CreateDIBSection`, nearest-neighbor scaling, `UpdateLayeredWindow`, and `PER_MONITOR_AWARE_V2` DPI awareness.
-- At build time, the 5 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~11.9 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
+- At build time, the 7 GIFs are losslessly packed on their exact 2×2 pixel grid as palette-indexed frames together with palettes and frame tables into a single Windows native LZMS blob (~12.5 KB). At startup, `cabinet.dll` is loaded to decompress it once and unloaded immediately.
 
 ## Project Structure
 
@@ -178,4 +178,4 @@ MinStateHoldMs=650
 
 - **License**: Source code is licensed under the [GNU General Public License v3.0](./LICENSE), matching the reference repository.
 - **Reference**: State machine, interaction design, and foot-anchor alignment rules are based on [Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet) (GPL-3.0).
-- **Asset Notice**: The 5 animated cat GIFs in `assets/` are converted from the WebP sprites in [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) (earliest found source: [@ShuhengWen on X](https://x.com/ShuhengWen/status/2134706890810782071)). Copyright remains with the original creators; these assets are **excluded from the GPL-3.0 license** and included for personal, non-commercial use only. Contact to remove if there are any copyright concerns.
+- **Asset Notice**: `assets/01_idle.gif`–`05_sleeping.gif` are converted from the WebP sprites in [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) (earliest found source: [@ShuhengWen on X](https://x.com/ShuhengWen/status/2134706890810782071)), and `06_picked.gif` / `07_falling.gif` are style-matched companion animations for pick-up and landing. Copyright of the base cat sprites remains with the original creators; these assets are **excluded from the GPL-3.0 license** and included for personal, non-commercial use only. Contact to remove if there are any copyright concerns.

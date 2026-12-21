@@ -22,7 +22,7 @@ $BuildDir  = Join-Path $Root 'build'
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
 # 1. Verify bundled sprite assets exist locally (GIF preferred, WebP fallback)
-$Stems = @('01_idle', '02_thinking', '03_typing', '04_happy', '05_sleeping')
+$Stems = @('01_idle', '02_thinking', '03_typing', '04_happy', '05_sleeping', '06_picked', '07_falling')
 if (-not $SkipBake) {
     foreach ($s in $Stems) {
         $gif  = Join-Path $AssetsDir "$s.gif"

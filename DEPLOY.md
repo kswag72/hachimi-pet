@@ -32,7 +32,7 @@
    ```powershell
    .\build.ps1
    ```
-   该脚本会读取本地 `assets\01_idle.gif` ~ `05_sleeping.gif`（无需联网），烘焙 `src\pet_assets.h`、图标与插件 logo，并以零 CRT（`/NODEFAULTLIB`）编译出 `hachimi-deskpet.exe`（约 `36.5 KB`）和 `hachimi-hook.exe`（约 `5.5 KB`）。
+   该脚本会读取本地 `assets\01_idle.gif` ~ `07_falling.gif`（无需联网），烘焙 `src\pet_assets.h`、图标与插件 logo，并以零 CRT（`/NODEFAULTLIB`）编译出 `hachimi-deskpet.exe`（约 `42.5 KB`）和 `hachimi-hook.exe`（约 `5.5 KB`）。
    > 仅修改 C 源码时可使用 `.\build.ps1 -SkipBake` 跳过素材烘焙。
 
 ## 步骤 2：安装 Antigravity Hook 插件

@@ -95,7 +95,7 @@ jobs:
             gh release upload $tag 'dist/hachimi-deskpet-win-x64.zip' 'dist/SHA256SUMS.txt' --clobber
           } else {
             gh release create $tag 'dist/hachimi-deskpet-win-x64.zip' 'dist/SHA256SUMS.txt' `
-              --title "hachimi-deskpet-win $tag" `
+              --title "hachimi-pet $tag" `
               --notes-file $notesFile `
               --generate-notes
           }

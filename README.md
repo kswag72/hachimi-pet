@@ -30,12 +30,12 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 | 开心 | 收到 `Stop` 且 `terminationReason` 为 `NO_TOOL_CALL`，持续 6 秒 |
 | 睡觉 | 超过 5 分钟无活动自动进入 |
 
-多个会话同时运行时按 `打字 > 思考 > 开心 > 发呆 / 睡觉` 的优先级显示。会话超过 3 分钟无更新会自动清理，避免 SSH 断网后状态卡住。
+多个会话同时运行时按 `打字 > 思考 > 开心 > 发呆 / 睡觉` 的优先级显示。动作之间默认保持至少 `650 ms`（`MinStateHoldMs`），防止短工具调用导致画面一闪而过；会话超过 3 分钟无更新会自动清理，避免 SSH 断网后状态卡住。
 
 ## 使用说明
 
 - 左键轻点：播放 0.26 秒压扁回弹动画。
-- 左键拖动（拎起 / 下落）：猫会平滑滑至以后脖颈对齐鼠标指针悬空晃腿（尖猫耳外翻、眼睛略微向下看、尾巴耷拉），并在落点显示自适应明暗背景的椭圆阴影/微光提示（亮背景用深色淡影，暗背景用浅薰衣草微光）。默认原地垂直拎起松手会落回原位，拖到新位置松手直接原地四肢收缩缓冲落位，不发生下漂；右键菜单勾选「重力落回底边」可改为掉到任务栏上方。
+- 左键拖动（拎起 / 下落）：猫会平滑滑至以后脖颈对齐鼠标指针悬空晃腿（尖猫耳外翻、眼睛略微向下看、尾巴耷拉），并在落点显示自适应明暗背景的椭圆阴影/微光提示（亮背景用深色淡影，暗背景用浅薰衣草微光）。默认原地垂直拎起（水平偏移 `≤ 30 px` 且未解锁）松手会落回原位，横向拖出超过 `30 px` 自动解锁并在新位置原地四肢收缩缓冲落位，不发生下漂；右键菜单勾选「重力落回底边」可改为掉到任务栏上方。
 - 鼠标悬停：显示当前状态和活跃来源（例如 `打字中 · win, wsl:Ubuntu, ssh:thinkbook`）。
 - 托盘图标左键：切换显示或隐藏（隐藏后停止动画定时器）。
 - 右键菜单（桌宠或托盘均可打开）：
@@ -72,7 +72,7 @@ Windows 平台的哈基米像素猫桌面宠物，用纯 Win32 C 实现，支持
 - MSVC 2022（BuildTools 或 Visual Studio）+ Windows SDK `10.0.22621.0`
 - Python 3 + Pillow（仅构建期读取 `assets/*.gif` 生成 `src/pet_assets.h`，运行期不需要）
 
-仓库已自带 5 张透明动态 GIF 素材，克隆后可以直接离线构建、安装本地插件并启动：
+仓库已自带 7 张透明动态 GIF 素材，克隆后可以直接离线构建、安装本地插件并启动：
 
 ```powershell
 .\build.ps1 -Install -Run
@@ -135,9 +135,9 @@ MinStateHoldMs=650
 
 ## 实现简述
 
-- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠仅依赖 7 个系统 DLL，`hachimi-hook.exe` 仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
+- 纯 Win32 C 编写，链接 `/NODEFAULTLIB`，桌宠（约 42.5 KB）仅依赖 7 个系统 DLL，`hachimi-hook.exe`（约 5.5 KB）仅依赖 `KERNEL32.dll` 和 `WS2_32.dll`。
 - 渲染采用单张 32 位预乘 BGRA `CreateDIBSection` + 最近邻缩放 + `UpdateLayeredWindow`，启用 `PER_MONITOR_AWARE_V2`。
-- 5 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 11.9 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
+- 7 组 GIF 在构建期按 2×2 像素网格无损转为调色板索引，连同调色板与帧表打包为 Windows 原生 LZMS 压缩块（约 12.5 KB）编入程序；启动时动态加载 `cabinet.dll` 解压一次并立即卸载。
 
 ## 目录结构
 
@@ -179,4 +179,4 @@ MinStateHoldMs=650
 
 - **开源协议**：本项目源代码基于 [GNU General Public License v3.0](./LICENSE) 开源，遵循参考项目的开源协议。
 - **设计参考**：状态机、交互逻辑与脚底锚点对齐规则参考 [Miaoshroom/hachimi-deskpet](https://github.com/Miaoshroom/hachimi-deskpet)（GPL-3.0）。
-- **素材声明**：`assets/` 中的 5 张像素猫动态 GIF 由 [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) 的 WebP 素材转换而来（目前能找到的更早出处为 [@ShuhengWen 的推文](https://x.com/ShuhengWen/status/2134706890810782071)）。动画素材版权归原作者所有，**不包含在 GPL-3.0 授权范围内**，仅作个人交流与非商业用途；如涉及版权问题请联系删除。
+- **素材声明**：`assets/` 中 `01_idle.gif`–`05_sleeping.gif` 由 [Miaoshroom/hachimi-cats](https://github.com/Miaoshroom/hachimi-cats) 的 WebP 素材转换而来（目前能找到的更早出处为 [@ShuhengWen 的推文](https://x.com/ShuhengWen/status/2134706890810782071)），`06_picked.gif` 与 `07_falling.gif` 为按同风格补充绘制的拎起/落地动画。上述基础猫猫素材版权归原作者所有，**不包含在 GPL-3.0 授权范围内**，仅作个人交流与非商业用途；如涉及版权问题请联系删除。
